@@ -1,0 +1,2 @@
+这不是 SVG 文件。
+plain text fixture

@@ -1,0 +1,47 @@
+{
+  "name": "vscode-svg-ext",
+  "displayName": "SVG Explorer & Outline",
+  "description": "Lab1 Phase 2 (A.1-A.3): show a [] badge for SVG files and a native outline for SVG documents.",
+  "version": "0.1.0",
+  "publisher": "svg-cli-editor-lab",
+  "private": true,
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "workspaceContains:**/*.svg"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "SVG Explorer & Outline",
+      "properties": {
+        "svgExt.fileBadge.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "为资源管理器与编辑器标签页中的 .svg 文件显示 [] 标记。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p tsconfig.build.json",
+    "watch": "tsc -p tsconfig.build.json --watch",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "jest --runInBand",
+    "test:watch": "jest --watch"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.85.0",
+    "jest": "^30.5.2",
+    "ts-jest": "^29.4.15",
+    "typescript": "^5.9.3"
+  }
+}
