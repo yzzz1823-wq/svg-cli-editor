@@ -87,7 +87,7 @@ export class CommandFactory implements CommandResolver {
   createRequest(invocation: ParsedInvocation): CommandRequest {
     const handler = this.findHandler(invocation.verb);
     if (handler === null) {
-      throw new CliError(`未知命令：${invocation.verb}。输入 help 查看可用命令。`);
+      throw new CliError(`unknown command: ${invocation.verb}`);
     }
     return handler.create(invocation, this.context);
   }

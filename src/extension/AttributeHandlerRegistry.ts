@@ -26,6 +26,16 @@ export class AttributeHandlerRegistry {
     this.handlers.push(handler);
   }
 
+  /** 移除某个属性处理器；不存在时静默返回。 */
+  unregister(handler: AttributeHandler): void {
+    const index = this.handlers.indexOf(handler);
+    if (index < 0) {
+      return;
+    }
+    this.handlers.splice(index, 1);
+    this.names.delete(handler.getName());
+  }
+
   resolve(target: Shape, attribute: string): readonly AttributeHandler[] {
     const matched: RegisteredHandler[] = [];
     this.handlers.forEach((handler, order) => {

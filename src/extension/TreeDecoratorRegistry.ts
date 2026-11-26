@@ -16,6 +16,16 @@ export class TreeDecoratorRegistry {
     this.decorators.push(decorator);
   }
 
+  /** 移除某个装饰器；不存在时静默返回。 */
+  unregister(decorator: TreeDecorator): void {
+    const index = this.decorators.indexOf(decorator);
+    if (index < 0) {
+      return;
+    }
+    this.decorators.splice(index, 1);
+    this.names.delete(decorator.getName());
+  }
+
   decorate(shape: Shape): string {
     const labels: string[] = [];
     for (const decorator of this.decorators) {

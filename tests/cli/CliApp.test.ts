@@ -82,7 +82,7 @@ describe("CliApp", () => {
     app.executeLine("fly away");
     app.executeLine("add rect r1 x=0 y=0 width=1 height=1");
 
-    expect(output.all()).toContain("未知命令");
+    expect(output.all()).toContain("unknown command: fly");
     expect(canvas.findShape("r1")).not.toBeNull();
   });
 

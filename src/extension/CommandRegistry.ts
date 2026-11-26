@@ -21,6 +21,20 @@ export class CommandRegistry {
     this.handlers.push(handler);
   }
 
+  /** 移除某个 handler；不存在时静默返回，供插件装配失败时回滚。 */
+  unregister(handler: CommandHandler): void {
+    const index = this.handlers.indexOf(handler);
+    if (index < 0) {
+      return;
+    }
+    this.handlers.splice(index, 1);
+    for (const name of [handler.getName(), ...handler.getAliases()]) {
+      if (this.byVerb.get(name) === handler) {
+        this.byVerb.delete(name);
+      }
+    }
+  }
+
   find(verb: string): CommandHandler | null {
     return this.byVerb.get(verb) ?? null;
   }

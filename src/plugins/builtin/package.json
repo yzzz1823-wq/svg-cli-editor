@@ -1,0 +1,33 @@
+{
+  "name": "@svgframe/plugin-builtin",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.ts",
+  "contributes": {
+    "shapes": ["g", "rect", "circle", "ellipse", "line", "text"],
+    "commands": [
+      "init",
+      "canvas",
+      "create",
+      "delete",
+      "move",
+      "scale",
+      "set",
+      "group",
+      "ungroup",
+      "addto",
+      "front",
+      "back",
+      "show",
+      "tree",
+      "help",
+      "undo",
+      "save",
+      "read",
+      "exit",
+      "add"
+    ],
+    "decorators": [],
+    "attributes": []
+  }
+}

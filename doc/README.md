@@ -6,23 +6,205 @@
 
 > 用 TypeScript + Node.js 实现的命令行 SVG 编辑器：REPL 逐行读取命令，在内存中维护一棵 SVG 元素树，
 > 命令通过 Command 模式支持 undo/redo，`save` / `read` 与 `.svg` 文件互转。
-> 当前规模：**40 个测试套件、289 个测试用例 100% 通过**，`npx tsc --noEmit` 零报错。
-> Phase 2 里程碑 2 已完成：六种内建图形与全部内建命令改由 `src/extension/` 的四个扩展点注册装配，Phase 1 的 32 套件 / 264 用例保持全绿，CLI 输出逐字节不变。
+> 当前规模：**47 个测试套件、339 个测试用例 100% 通过**，`npx tsc --noEmit` 零报错。
+> Phase 2 里程碑 2 完成四个扩展点与内建能力迁移；里程碑 3 完成配置化插件装配，并接入只读的 `stats` 与 `dir` 插件。Phase 1 的 32 套件 / 264 用例保持全绿，M2 的 40 套件 / 289 用例也原样保留。
 >
 > ```bash
 > npm run cli        # 启动 REPL（ts-node src/index.ts）
 > npm test           # Jest 全量单测（jest --runInBand）
 > npx tsc --noEmit   # 静态类型检查
-> npm run metrics    # 与 final 标签对比并生成 docs/metrics/phase2-m2.md
+> npm run metrics    # 与 final 标签对比并生成 docs/metrics/phase2-m3.md
 > ```
 
 ---
 
-## Phase 2 里程碑 2：CLI 插件式重构（当前增量）
+## Phase 2 里程碑 3：配置化插件装配与 stats/dir（当前增量）
+
+> 本节记录 `final` 之后新增的装配层、插件清单校验与两个只读命令插件；M2 的扩展点说明保留在下一节。
+> 装配是**增量**的：内置图形与命令始终由组合根先激活，`plugins.config.json` 只控制可选插件，
+> 因此禁用全部可选插件后内核仍可正常 `init` / `create` / `help`。
+
+### P3.1 两种装配方式
+
+| 方式 | 入口 | 可选插件来源 | 用途 |
+| --- | --- | --- | --- |
+| A 代码装配 | `ts-node src/index.ts` | `DEFAULT_OPTIONAL_PLUGINS`（`./stats`、`./dir`） | 默认启动，所有实验要求插件启用 |
+| B 配置装配 | `ts-node src/index.ts --config plugins.config.json` | 配置文件 `plugins[]` | 演示启用/禁用与扩展包加载 |
+
+配置只接受显式 `--config <path>` 或 `--config=<path>`，不做自动发现。仓库根的
+[`plugins.config.json`](../plugins.config.json) 与代码默认值等价：
+
+```json
+{
+  "plugins": [
+    { "module": "./src/plugins/stats" },
+    { "module": "./src/plugins/dir" }
+  ]
+}
+```
+
+- `enabled` 缺省为 `true`；把某条改成 `"enabled": false` 即可禁用该插件（例如只保留 `stats`）；被禁用条目完全跳过，不解析模块、不注册命令。
+- `options` 原样作为第二个参数传给 `Plugin.activate(context, options)`，由插件自行解释。
+- 相对模块路径以**配置文件所在目录**为基准；裸包名按 Node 运行时解析规则查找。
+- 每条插件包用最近的 `package.json` 声明 `contributes`（`shapes` / `commands` / `decorators` /
+  `attributes`，缺省视为空数组）。加载器用声明集合与实际注册集合做**集合比较**，避免清单与实现漂移。
+
+装配流程（代码与配置两条路径共用同一套解析、安装、校验和回滚）：
+
+```text
+src/index.ts
+  → createPluginContext()
+  → activateBuiltinPlugin()                 // 内置 shapes + commands，始终执行
+  → activateDefaultOptionalPlugins()        // A：./stats, ./dir
+    或 activatePluginsFromConfig(path)      // B：按配置逐条
+        → loadPluginModule(module, baseDir)
+        → loadPluginManifest(entryPath)
+        → installPlugin(): 快照四注册表 → activate → 校验 contributes
+             ├─ 成功：保留注册
+             └─ 失败：注销本次新增项，保留先前插件，输出 error 后继续
+  → DefaultSvgElementFactory(context.shapes)
+  → CommandFactory({commands, shapes, decorators, attributes})
+```
+
+失败路径与文案（单条插件失败不阻止 CLI 启动）：
+
+| 场景 | 输出 |
+| --- | --- |
+| 模块无法解析 | `error: plugin not found: <module>` |
+| 模块存在但求值/依赖失败 | `error: plugin failed to load: <module> (<reason>)` |
+| 没有 default 导出（也不兼容 CJS 直接导出） | `error: plugin has no default export: <module>` |
+| 最近 `package.json` 缺失或非法 | `error: plugin manifest not found/invalid: <module> (...)` |
+| `contributes` 与注册集合不一致 | `error: plugin manifest mismatch: <name> (declared: ...; registered: ...)` |
+| `activate` 抛错 | `error: plugin failed to activate: <name> (<reason>)` |
+| 重复注册 | `error: duplicate registration: <category>/<name>` |
+| 配置语法/结构非法 | `error: invalid plugin config`，随后回退到代码默认插件集合 |
+
+`src/plugins/loader/` 是装配层而不是内核：`src/cli/`、`src/core/`、`src/command/` 不 import
+`stats`、`dir` 或任何可选插件；`src/index.ts` 只 import 装配入口，新增插件只改配置/插件包，
+不修改加载器。
+
+**M3 插件包清单**
+
+| 包 | 注册内容 | 文档依赖 | 卸载/禁用后的行为 |
+| --- | --- | --- | --- |
+| `src/plugins/builtin/` | 6 个 shape provider + 20 个命令 handler | — | 内置能力，始终由代码装配 |
+| `src/plugins/stats/` | `stats` handler | 需要已打开文档 | 命令消失，`help` 无该行，输入报 `unknown command: stats` |
+| `src/plugins/dir/` | `dir` handler | 不依赖文档 | 命令消失，`help` 无该行，输入报 `unknown command: dir` |
+
+### P3.2 stats：只读图形统计
+
+`stats` 通过 `CommandHandler` 注册，`requiresDocument() === true`，无文档时仍走通用门禁：
+
+```text
+error: no document. use 'init' or 'read' first
+```
+
+统计口径：
+
+1. 从 Canvas 根节点的当前子节点顺序开始深度优先遍历；根 `svg` 本身不计入容器数。
+2. `Container`（`g` 与 `box`）计入 `containers` 并继续递归；其他图形按 `getTag()` 计为叶子。
+3. 叶子类型按**首次出现顺序**输出，`total` 为全部叶子数；容器内的叶子同样计入。
+4. 命令返回 `execution: "direct"` 且 `isUndoable() === false`，不触碰 undo/redo 栈。
+
+```text
+svg> stats
+rect: 3  circle: 1  text: 2  (total 6, containers 2)
+
+svg> stats            # 空文档
+(total 0, containers 0)
+```
+
+### P3.3 dir：当前工作目录列举与 Adapter
+
+`dir` 不需要文档（`requiresDocument() === false`），可在 `init` / `read` 之前执行；它只读取 CLI 进程的
+`process.cwd()`，不读取当前 SVG 文件所在目录，也不修改文档、dirty 状态、CWD 或 undo/redo 历史。
+
+- 只列直接子项，不递归；包含隐藏项，排除 `.`/`..`。
+- 排序固定为：目录 → 文件 → 其他，组内按名称升序，保证同一目录稳定输出。
+- 格式固定：`[DIR]  name`、`[FILE]  name`、`[OTHER]  name`（标记后两个空格）。
+- 符号链接/特殊项归为 `other`，不跟随目标；空目录输出 `(empty directory)`；读取失败输出
+  `error: cannot read directory: <path>`，会话继续可用。
+
+Adapter 分工：
+
+| 角色 | 接口/实现 | 职责 |
+| --- | --- | --- |
+| 命令 | `DirCommand` | 排序、格式化、错误文案，不直接调用 `fs` |
+| 端口 | `DirectoryReader` | `readDirectory(path): DirectoryEntry[]` |
+| 生产适配器 | `NodeDirectoryReader` | `readdirSync(..., {withFileTypes:true})`，分类并保留隐藏项 |
+| 测试替身 | 内存 `DirectoryReader` | 固定条目、空目录、抛错等边界，不触碰真实文件系统 |
+
+### P3.4 命令分发边界
+
+`CliApp` 先查 handler，再执行文档门禁。因此未加载的 `stats`/`dir` 即使在无文档时也返回：
+
+```text
+error: unknown command: <name>
+```
+
+已加载但需要文档的 `stats` 在无文档时仍返回 `no document. use 'init' or 'read' first`；
+`dir` 不触达文档门禁。`help` 由注册表按注册顺序聚合，加载/禁用插件会自动增删对应行。
+
+### P3.5 测试与度量
+
+- `tests/plugins/stats/`：空文档、DFS 首次出现顺序、嵌套容器、total、无 undo、无文档、help、参数。
+- `tests/plugins/dir/`：目录/文件/其他排序、隐藏项、空目录、读取失败、真实临时目录与文件路径。
+- `tests/plugins/loader/`：四条加载失败路径、manifest 缺失/不匹配、四类注册回滚、重复注册保留旧插件。
+- `tests/plugins/ConfiguredAssembly.test.ts`：禁用 `dir` 后 help/分发收敛、无文档未知命令、代码/配置输出逐字节一致、
+  非法配置回退、单模块缺失继续。
+- 度量脚本把 `src/plugins/loader/` 与 `plugins.config.json` 归为 assembly，产物为
+  [`docs/metrics/phase2-m3.md`](../docs/metrics/phase2-m3.md) 与 `.json`。
+- 设计记录：[`doc/adr/0005-plugin-assembly-and-directory-adapter.md`](adr/0005-plugin-assembly-and-directory-adapter.md)
+  说明增量装配、快照回滚、manifest 集合校验、未知命令优先级与 `dir` 端口/适配器取舍。
+
+```plantuml
+@startuml
+skinparam componentStyle rectangle
+package "组合根" {
+  [src/index.ts\n--config 解析] as Index
+}
+package "装配层 assembly" {
+  [PluginConfigLoader] as Config
+  [PluginModuleLoader] as Module
+  [PluginManifest] as Manifest
+  [PluginInstaller\nstaging + rollback] as Installer
+  [DefaultPlugins\n代码默认集合] as Defaults
+}
+package "插件 plugin" {
+  [@svgframe/plugin-builtin] as Builtin
+  [@svgframe/plugin-stats] as Stats
+  [@svgframe/plugin-dir] as Dir
+}
+database "配置" {
+  [plugins.config.json] as Json
+}
+package "内核 kernel" {
+  [PluginContext\n四个注册表] as Context
+  [CliApp / CommandFactory] as Cli
+}
+Index --> Defaults
+Index --> Config
+Index --> Installer
+Config --> Json : 读取
+Config --> Module
+Module --> Manifest
+Config --> Installer
+Defaults --> Installer
+Installer --> Context : activate + 校验
+Builtin ..> Installer
+Stats ..> Installer
+Dir ..> Installer
+Context --> Cli
+@enduml
+```
+
+---
+
+## Phase 2 里程碑 2：CLI 插件式重构（历史）
 
 > 本节记录 `final` 之后新增的扩展点骨架与无损迁移；Phase 1 的架构说明与过程记录保留在后续章节。
 > 本阶段**只**完成接口、注册表、默认内建能力迁移与契约测试；`stats`、`dir`、`box`、`modified-star`
-> 与 `plugins.config.json` 加载器留给后续里程碑，接口中已预留 `finalizeRead` 等钩子。
+> 与 `plugins.config.json` 加载器当时留给后续里程碑，已在 M3 完成 `stats`/`dir` 与加载器，`box`/装饰器仍未做。
 
 ### P2.1 四个扩展点
 
@@ -69,7 +251,7 @@ src/extension ──> src/core / src/command / src/visitor / src/parser / src/io
 
 ### P2.3 关键数据流
 
-**命令分发**（保留 Phase 1 的未知命令/文档门禁顺序）：
+**命令分发**（M3 起先判未知命令，再执行文档门禁）：
 
 ```text
 CliApp.executeLine
@@ -111,15 +293,16 @@ set <id> <attr> <value>
 | [`doc/adr/0001-extension-registry-boundaries.md`](adr/0001-extension-registry-boundaries.md) | 内核只依赖接口、默认插件装配、兼容适配器与禁用行为 |
 | [`doc/adr/0002-attribute-handler-transaction.md`](adr/0002-attribute-handler-transaction.md) | 属性处理器如何定位目标、组合、事务、回滚与 undo |
 | [`doc/adr/0003-tree-decorator-ordering.md`](adr/0003-tree-decorator-ordering.md) | 行尾标签的状态封装、注册顺序与无标签逐字节兼容 |
-| [`doc/adr/0004-command-dispatch-and-help.md`](adr/0004-command-dispatch-and-help.md) | 命令分发、help 聚合、别名与 Phase 1 错误顺序兼容 |
+| [`doc/adr/0004-command-dispatch-and-help.md`](adr/0004-command-dispatch-and-help.md) | 命令分发、help 聚合、别名与 Phase 1 错误顺序兼容（M3 修订未知命令优先级） |
+| [`doc/adr/0005-plugin-assembly-and-directory-adapter.md`](adr/0005-plugin-assembly-and-directory-adapter.md) | M3 配置装配、manifest 校验、回滚、未知命令优先级与 `dir` Adapter |
 
 度量脚本 `scripts/metrics.ts` 以 `final` 标签为基准，对比当前工作区的文件清单、行数与 TypeScript AST
-圈复杂度（排除 `vscode-svg-ext/`、`node_modules/`、`docs/images/`、`docs/metrics/` 等），产物为
-[`docs/metrics/phase2-m2.md`](../docs/metrics/phase2-m2.md) 与 `.json`。
+圈复杂度（排除 `vscode-svg-ext/`、`node_modules/`、`docs/images/`、`docs/metrics/` 等）；M2 产物为
+[`docs/metrics/phase2-m2.md`](../docs/metrics/phase2-m2.md) 与 `.json`，M3 产物见 P3.5。
 
-**本阶段明确不做**：`stats`/`dir` 命令插件、`box` 复合图形与 `set label`/`fill` 传播、`modified-star`
-与 `(box)` 树标签、`plugins.config.json` 加载器与插件清单校验。它们将在下一阶段逐个接入，本阶段只保证
-扩展点就位、默认装配可用、Phase 1 行为零变化。
+**M2 时明确留到后续的工作**：`stats`/`dir` 命令插件、`box` 复合图形与 `set label`/`fill` 传播、`modified-star`
+与 `(box)` 树标签、`plugins.config.json` 加载器与插件清单校验。其中 `stats`、`dir` 与加载器已在 M3 完成；
+`box`、属性传播与装饰器仍待后续里程碑。
 
 ---
 
@@ -137,7 +320,11 @@ set <id> <attr> <value>
 | `src/visitor/` | 对图形的"整类操作"：树形渲染、SVG 序列化、属性明细 | `ShapeVisitor`、`TreeRenderVisitor`、`SvgExportVisitor`、`ShapeDetailVisitor` |
 | `src/command/` | 命令抽象、撤销/重做栈、全部编辑命令与 CLI 控制命令 | `Command`、`BaseCommand`、`HistoryStack`、`CommandManager`、`SetAttributeCommand`、`AttributePatchParser`，以及编辑命令与 `HelpCommand`/`TreeCommand`/`CanvasInfoCommand`/`UndoCommand`/`RedoCommand`/`ExitCommand` |
 | `src/extension/` | **Phase 2 内核扩展点**：接口、注册表、插件上下文、属性事务 | `ShapeProvider`、`ShapeRegistry`、`CommandHandler`、`CommandRegistry`、`CommandResolver`、`CommandRequest`、`TreeDecorator`、`TreeDecoratorRegistry`、`AttributeHandler`、`AttributeHandlerRegistry`、`AttributeTransaction`、`Plugin`、`PluginContext` |
-| `src/plugins/builtin/` | **Phase 2 默认插件**：六图形 provider + 内建命令 handler + 两个 `Plugin` 实现 | `BuiltinShapePlugin`、`BuiltinCommandPlugin`、各 `*ShapeProvider`、各 `*CommandHandler` |
+| `src/plugins/builtin/` | **Phase 2 默认插件**：六图形 provider + 内建命令 handler + 组合 `Plugin` 实现 | `BuiltinCompositePlugin`、`BuiltinShapePlugin`、`BuiltinCommandPlugin`、各 `*ShapeProvider`、各 `*CommandHandler` |
+| `src/plugins/loader/` | **M3 装配层**：模块解析、manifest 校验、安装/回滚、配置解析与默认插件集合 | `loadPluginModule`、`loadPluginManifest`、`installPlugin`、`readPluginConfig`、`activateConfiguredPlugins`、`activateBuiltinPlugin`、`activateDefaultOptionalPlugins` |
+| `src/plugins/stats/` | **M3 只读统计插件**，独立 `package.json` 声明 `contributes.commands` | `StatsPlugin`、`StatsCommandHandler`、`StatsCommand`、`collectDocumentStats` |
+| `src/plugins/dir/` | **M3 目录列举插件**，Adapter 端口与实现分离 | `DirPlugin`、`DirCommandHandler`、`DirCommand`、`DirectoryReader`、`NodeDirectoryReader` |
+| `plugins.config.json` | **M3 配置装配入口**；只列可选插件，内置能力始终由组合根装配 | `plugins[].module/enabled/options` |
 | `src/cli/` | 交互层：行解析、REPL 驱动、终端回显观察者、命令兼容适配器 | `CliParser`、`CliApp`、`CommandFactory`、`ParsedInvocation`（`CommandInvocation` 别名）、`ConsoleEchoObserver`、`LineReader` |
 | `src/parser/` | 手写 XML 解析与 SVG → 领域对象的映射 | `XmlTokenizer`、`XmlElement`、`SvgParser`、`SvgReader`、`ParsedDocument`、`SvgElementFactory`、`DefaultSvgElementFactory`（`ShapeRegistry` 兼容适配器） |
 | `src/io/` | 外部 IO 端口（只定义接口，实现由入口注入） | `TextFileStore`、`TextFileWriter`、`OutputWriter`、`EchoSilencer` |
@@ -341,7 +528,7 @@ Phase 1 允许的两处"命令名/类型名 → 实现"分派，在 Phase 2 里�
 | 6 | **撤销粒度调整**（宏命令、事务合并） | 历史管理 | `Command` 抽象 + `CommandManager` 隔离；可新增 `CompositeCommand` 组合多条命令，调用方不变 |
 | 7 | **交互通道增加**（GUI、agent 协议） | 驱动方式 | 命令层不依赖 cli，可直接复用 `CommandFactory` + `CommandManager`；REPL 只是其中一种驱动 |
 | 8 | **多文档 / 并发协作** | 全局状态 | **决定不留**：`Canvas` 是单文档聚合根，引入多文档需要文档会话层，本阶段无此需求，过早抽象会增加阅读成本 |
-| 9 | **运行时插件热加载** | 模块加载 | **本阶段不做**：只落地注册表与 `Plugin`/`PluginContext`，`plugins.config.json` 加载器、清单校验、失败回滚与沙箱留到下一阶段 |
+| 9 | **运行时插件加载** | 模块加载 | **已落地最小实现**：`src/plugins/loader/` 支持模块解析、manifest 校验、失败隔离与回滚；仍做**信任边界**内的进程内加载，不做热替换、沙箱与依赖版本隔离 |
 | 10 | **几何变换矩阵**（旋转、斜切） | 各图形几何模型 | **决定不留**：当前命令集只有平移/等比缩放，引入矩阵会让 `tree`/`show` 的可读性变差；需要时在 `Shape` 增加 `transform` 钩子而非现在预留抽象 |
 
 ---
@@ -385,7 +572,7 @@ Phase 1 允许的两处"命令名/类型名 → 实现"分派，在 Phase 2 里�
 
 ### 3.1 模块划分自查
 
-**结论：实际目录结构与 1.1 的方案完全一致，没有目录增删。**
+**结论：实际目录在 M2 既有结构上新增 M3 的装配层与两个可选插件目录，没有改动内核目录职责。**
 
 | 方案中的模块 | 实际 | 备注 |
 | --- | --- | --- |
@@ -395,7 +582,11 @@ Phase 1 允许的两处"命令名/类型名 → 实现"分派，在 Phase 2 里�
 | `src/visitor/` | ✅ 4 个文件 | 接口 + 3 个实现（`ShapeDetailVisitor` 为实现阶段新增） |
 | `src/command/` | ✅ 26 个文件 | Phase 1 的 19 个 + Phase 2 的 `HelpCommand`/`TreeCommand`/`CanvasInfoCommand`/`UndoCommand`/`RedoCommand`/`ExitCommand`/`AttributePatchParser` |
 | `src/extension/` | ✅ 20 个文件 | Phase 2 新增：四扩展点接口、请求/上下文、注册表、`AttributeTransaction`、`Plugin`/`PluginContext` |
-| `src/plugins/builtin/` | ✅ 30 个文件 | Phase 2 新增：6 个 provider、19 个 handler、`BaseShapeProvider`/`BaseCommandHandler`、2 个 `Plugin` |
+| `src/plugins/builtin/` | ✅ 32 个文件 | Phase 2 新增：6 个 provider、内建 handler、`BaseShapeProvider`/`BaseCommandHandler`、组合 `Plugin` 与兼容工厂 |
+| `src/plugins/loader/` | ✅ 5 个文件 | M3 装配层：manifest、模块加载、安装/回滚、配置解析、默认插件集合 |
+| `src/plugins/stats/` | ✅ 4 个文件 | M3 可选命令插件：命令、handler、`Plugin` 入口 + `package.json` |
+| `src/plugins/dir/` | ✅ 6 个文件 | M3 可选命令插件：命令、handler、Adapter 端口/实现、`Plugin` 入口 + `package.json` |
+| `plugins.config.json` | ✅ | M3 配置装配文件，列出 stats/dir 两个可选插件 |
 | `src/cli/` | ✅ 6 个文件 | `OutputWriter` 已迁至 `src/io/`；`CommandFactory` 变为注册表兼容适配器 |
 | `src/parser/` | ✅ 7 个文件 | 手写 tokenizer + 解析 + 读取；`DefaultSvgElementFactory` 变为 `ShapeRegistry` 适配器 |
 | `src/io/` | ✅ 4 个文件 | `TextFileStore`、`TextFileWriter`、`OutputWriter`、`EchoSilencer`（Phase 2 端口） |
@@ -416,6 +607,9 @@ Phase 1 允许的两处"命令名/类型名 → 实现"分派，在 Phase 2 里�
 | `command/UndoCommand.ts` | `CommandManager`(type)、`io/EchoSilencer`(type)、`io/OutputWriter`(type) | 不再依赖 `cli/ConsoleEchoObserver`，回显抑制走端口 |
 | `extension/CommandHandler.ts` | `CommandInvocation`、`CommandContext`(type)、`CommandRequest`(type) | 内核接口不 import `cli`/`plugins` |
 | `plugins/builtin/commands/CreateCommandHandler.ts` | `extension/*`、`command/AddShapeCommand`、`parser/SvgParseError`、`io` 端口 | 插件依赖公开扩展点与领域抽象 |
+| `plugins/loader/DefaultPlugins.ts` | `PluginInstaller`、`PluginConfigLoader`、`PluginContext`、`errors` | 装配层；只被 `src/index.ts` import，不被内核 import |
+| `plugins/stats/StatsPlugin.ts` | `extension/Plugin`、`StatsCommandHandler` | 可选插件包；内核与加载器都不 import 它 |
+| `plugins/dir/DirPlugin.ts` | `extension/Plugin`、`DirCommandHandler`、`NodeDirectoryReader` | 可选插件包；内核与加载器都不 import 它 |
 | `cli/CommandFactory.ts` | `command/*`、`extension/*`、`plugins/builtin/*`、`parser`/`io` 类型、`errors` | 兼容装配适配器；`CliApp` 只依赖 `CommandResolver` |
 
 全仓检索确认：
@@ -423,9 +617,10 @@ Phase 1 允许的两处"命令名/类型名 → 实现"分派，在 Phase 2 里�
 - `from "../cli/…"` 只出现在 `src/index.ts`（组合根）；
 - `src/extension/` 中**没有**指向 `cli/` 或 `plugins/` 的 import；
 - `src/plugins/builtin/` 中**没有**指向 `cli/` 或 `src/index.ts` 的 import；
+- `src/plugins/loader/` 只依赖 `extension` 接口与自身模块，**不** import `stats`/`dir`；`src/cli/`、`src/core/`、`src/command/` 也不 import 这三个插件目录；
 - `core/`、`shapes/`、`visitor/`、`parser/`、`io/` 中**没有任何**指向 `cli/` 或 `command/` 的 import。
 
-**结论：内核无运行时反向依赖。**仅存 1.4 表中登记的装配/类型例外（`ShapeVisitor` 接口、`DefaultContainerFactory`、两个兼容适配器），均不把插件具体实现泄漏进内核。
+**结论：内核无运行时反向依赖。**仅存 1.4 表中登记的装配/类型例外（`ShapeVisitor` 接口、`DefaultContainerFactory`、两个兼容适配器），均不把插件具体实现泄漏进内核；M3 的 `stats`/`dir` 只由 `src/index.ts` 通过配置/默认集合间接加载。
 
 ### 3.3 修订记录
 
@@ -435,7 +630,8 @@ Phase 1 允许的两处"命令名/类型名 → 实现"分派，在 Phase 2 里�
 | v1.1 | CLI 规范化：`create` 位置参数与 `in` 子句、`move`、`delete`、`addto`、`front/back`、`show`、`canvas` 无参显示；`set` 白名单；帮助菜单清理旧名 |
 | v1.2 | 错误文案按规范 4.2 全盘审计与统一（`error:` 前缀、文档门禁、IO 错误包装） |
 | v1.3 | 按课程规范 1.2/2.1 重写本文档为四大章节；补充 PlantUML 组件图、Template Method 与两处名字分派的说明；**将 `OutputWriter` 接口从 `src/cli/` 迁至 `src/io/`**，消除命令层对 CLI 包的唯一反向依赖 |
-| v2.0（本版） | Phase 2 里程碑 2：新增四个扩展点与注册表、六图形/命令迁移、`AttributeTransaction`、`TreeDecorator`、兼容适配器、`EchoSilencer` 端口、40 套件/289 用例与 `docs/metrics` |
+| v2.0 | Phase 2 里程碑 2：新增四个扩展点与注册表、六图形/命令迁移、`AttributeTransaction`、`TreeDecorator`、兼容适配器、`EchoSilencer` 端口、40 套件/289 用例与 `docs/metrics` |
+| v2.1（本版） | Phase 2 里程碑 3：新增 `src/plugins/loader/` 配置装配、manifest 校验与失败回滚，接入 `stats`/`dir` 可选插件，未知命令先于文档门禁，47 套件/339 用例与 `phase2-m3` 度量 |
 
 ---
 
@@ -454,11 +650,12 @@ Phase 1 允许的两处"命令名/类型名 → 实现"分派，在 Phase 2 里�
 | scale / set 领域封装 | 31 | 205 |
 | CLI 规范化（create 位置参数、in、addto、front/back、show、canvas 无参） | 46 | 251 |
 | 错误文案契约、help 清理与 delete 命令 | 13 | 264 |
-| Phase 2 四扩展点、注册/禁用、事务回滚、CLI golden | 25 | **289** |
+| Phase 2 四扩展点、注册/禁用、事务回滚、CLI golden | 25 | 289 |
+| Phase 2 M3 配置装配、stats/dir、加载失败/回滚/双装配一致性 | 50 | **339** |
 
 ### 4.2 测试规模与分层
 
-- 当前 **40 个测试套件、289 个测试用例 100% 绿色 PASS**（`npm test`），其中 Phase 1 的 32 套件 / 264 例原样保留。
+- 当前 **47 个测试套件、339 个测试用例 100% 绿色 PASS**（`npm test`），其中 Phase 1 的 32 套件 / 264 例与 M2 的 40 套件 / 289 例原样保留。
 - 分层覆盖：
   - **领域单测**：`tests/core/`、`tests/shapes/` 验证组合、父子指针、几何缩放、事件广播；
   - **命令单测**：每个命令的"执行 + 撤销 + 重做"三态，以及 `CommandManager` 的栈深度、文档类命令清栈；
@@ -490,10 +687,10 @@ Phase 1 允许的两处"命令名/类型名 → 实现"分派，在 Phase 2 里�
 
 ### 4.6 结论
 
-功能完整性由"规范命令表 × 用例覆盖"交叉保证：20 个规范命令全部有测试覆盖（命令级单测或 `CliHarness` 集成用例），11 类错误文案全部有契约断言；代码质量由 TDD 用例、严格 TypeScript 编译、依赖方向自查与可复现度量共同保证。当前基线为**40 套件 / 289 例全绿、0 类型错误**，Phase 1 的 32 套件 / 264 例在其中原样保留。
+功能完整性由"规范命令表 × 用例覆盖"交叉保证：20 个规范命令全部有测试覆盖（命令级单测或 `CliHarness` 集成用例），11 类错误文案全部有契约断言；M3 另覆盖 `stats`/`dir` 的格式与边界、插件 manifest/加载失败/回滚、配置禁用后的 help 与分发收敛、代码/配置装配逐字节一致。代码质量由 TDD 用例、严格 TypeScript 编译、依赖方向自查与可复现度量共同保证。当前基线为**47 套件 / 339 例全绿、0 类型错误**，Phase 1 的 32 套件 / 264 例与 M2 的 40 套件 / 289 例在其中原样保留。
 
 ### 4.7 可复现度量
 
 - `npm run metrics` 使用 `scripts/metrics.ts` 读取 `final` 标签与当前工作区，按 kernel / assembly / plugin / tests / scripts / docs / other 分类统计文件数、行数、函数数与圈复杂度。
 - 排除 `vscode-svg-ext/`、`node_modules/`、`docs/images/`、`docs/metrics/`、`.baseline/`、`package-lock.json`，只统计 `.ts/.js/.json/.md`。
-- 产物：[`docs/metrics/phase2-m2.md`](../docs/metrics/phase2-m2.md) 与 [`phase2-m2.json`](../docs/metrics/phase2-m2.json)；报告同时列出新增/删除/修改文件与复杂度最高的函数，便于判断重构是否把复杂度从内核转移到了插件。
+- 产物：[`docs/metrics/phase2-m3.md`](../docs/metrics/phase2-m3.md) 与 [`phase2-m3.json`](../docs/metrics/phase2-m3.json)；报告同时列出新增/删除/修改文件与复杂度最高的函数，便于判断重构是否把复杂度从内核转移到了插件。M2 的历史产物 [`phase2-m2.md`](../docs/metrics/phase2-m2.md) 保留不覆盖。

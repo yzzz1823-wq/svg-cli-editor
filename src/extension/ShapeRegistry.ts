@@ -52,6 +52,26 @@ export class ShapeRegistry implements SvgElementFactory {
     this.providers.push(provider);
   }
 
+  /** 移除某个 provider 及其名称映射；不存在时静默返回。 */
+  unregister(provider: ShapeProvider): void {
+    const index = this.providers.indexOf(provider);
+    if (index < 0) {
+      return;
+    }
+    this.providers.splice(index, 1);
+    this.shapeNames.delete(provider.getShapeName());
+    for (const [name, registered] of this.createNames) {
+      if (registered === provider) {
+        this.createNames.delete(name);
+      }
+    }
+    for (const [name, registered] of this.addNames) {
+      if (registered === provider) {
+        this.addNames.delete(name);
+      }
+    }
+  }
+
   supportsCreate(type: string): boolean {
     return this.createNames.has(type);
   }

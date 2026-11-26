@@ -64,15 +64,8 @@ export class CliApp {
 
     const handler = this.deps.commandFactory.findHandler(invocation.verb);
     if (handler === null) {
-      if (!this.deps.canvas.hasDocument()) {
-        this.report(new CliError("no document. use 'init' or 'read' first"));
-        return true;
-      }
-      this.report(
-        new CliError(
-          `未知命令：${invocation.verb}。输入 help 查看可用命令。`,
-        ),
-      );
+      // 未加载的可选插件也必须报告“未知命令”，因此先于文档门禁判断。
+      this.report(new CliError(`unknown command: ${invocation.verb}`));
       return true;
     }
 

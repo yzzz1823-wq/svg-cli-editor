@@ -56,7 +56,9 @@ const ASSEMBLY_FILES = new Set([
   "src/index.ts",
   "src/cli/CommandFactory.ts",
   "src/parser/DefaultSvgElementFactory.ts",
+  "plugins.config.json",
 ]);
+const ASSEMBLY_PREFIXES = ["src/plugins/loader/"];
 
 function runGit(args: readonly string[]): string {
   return execFileSync("git", [...args], {
@@ -77,11 +79,11 @@ function isIncluded(file: string): boolean {
 }
 
 function classify(file: string): Category {
+  if (ASSEMBLY_FILES.has(file) || ASSEMBLY_PREFIXES.some((prefix) => file.startsWith(prefix))) {
+    return "assembly";
+  }
   if (file.startsWith("src/plugins/")) {
     return "plugin";
-  }
-  if (ASSEMBLY_FILES.has(file)) {
-    return "assembly";
   }
   if (file.startsWith("src/")) {
     return "kernel";
@@ -375,12 +377,12 @@ function main(): void {
   const baseTotals = totalsOf(baseStats);
   const currentTotals = totalsOf(currentStats);
   const report: string[] = [
-    "# Phase 2 里程碑 2 度量报告",
+    "# Phase 2 里程碑 3 度量报告",
     "",
     `- 基准标签：\`${BASE_TAG}\``,
     `- 当前版本：\`${HEAD}\` + 工作区改动`,
     `- 统计范围：${[...INCLUDED_EXTENSIONS].join(" / ")} 文件；排除 \`vscode-svg-ext/\`、\`node_modules/\`、\`docs/images/\`、\`docs/metrics/\`、\`.baseline/\`、\`package-lock.json\``,
-    "- 分类：kernel=`src/`（不含插件与装配适配器）；assembly=`src/index.ts`、`src/cli/CommandFactory.ts`、`src/parser/DefaultSvgElementFactory.ts`；plugin=`src/plugins/`；其余按目录归类。",
+    "- 分类：kernel=`src/`（不含插件与装配适配器）；assembly=`src/index.ts`、`src/cli/CommandFactory.ts`、`src/parser/DefaultSvgElementFactory.ts`、`src/plugins/loader/`、`plugins.config.json`；plugin=`src/plugins/`（其余）；其余按目录归类。",
     "- 圈复杂度：以函数为单位，从 1 开始累计 if/for/for-in/for-of/while/do/case/catch/?:/&&/||/??，不把嵌套函数计入外层。",
     "",
     "## 文件清单变化",
@@ -450,16 +452,17 @@ function main(): void {
     "",
     "## 结论",
     "",
-    "- 六种内建图形与 Phase 1 命令已从内核 `switch` 迁移到 `src/plugins/builtin/` 的默认注册机制；内核只依赖 `src/extension/` 接口。",
-    "- `tests/` 下新增扩展点、注册/禁用、属性事务回滚和 CLI 黄金 transcript 测试。",
+    "- 六种内建图形与 Phase 1 命令仍由内置插件装配；M3 新增 `src/plugins/loader/`（配置加载、模块解析、manifest 校验与失败回滚）以及 `stats`/`dir` 两个独立可选插件。",
+    "- `src/index.ts` 以代码装配（`--config` 可切换为配置装配）组合内置插件与默认可选插件；`cli/`、`core/`、`command/` 不 import 任何可选插件。",
+    "- `tests/` 新增 loader 四条失败路径、回滚、stats 统计口径、dir 假/真适配器、配置启停与代码/配置字节一致测试。",
     "- 本报告由 `npm run metrics`（`scripts/metrics.ts`）自动生成。",
     "",
   ];
 
   fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  fs.writeFileSync(path.join(OUTPUT_DIR, "phase2-m2.md"), report.join("\n"), "utf8");
+  fs.writeFileSync(path.join(OUTPUT_DIR, "phase2-m3.md"), report.join("\n"), "utf8");
   fs.writeFileSync(
-    path.join(OUTPUT_DIR, "phase2-m2.json"),
+    path.join(OUTPUT_DIR, "phase2-m3.json"),
     JSON.stringify(
       {
         baseTag: BASE_TAG,

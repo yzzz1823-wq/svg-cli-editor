@@ -8,15 +8,54 @@ import { CliParser } from "./cli/CliParser";
 import { CommandFactory } from "./cli/CommandFactory";
 import { ConsoleEchoObserver } from "./cli/ConsoleEchoObserver";
 import { DefaultSvgElementFactory } from "./parser/DefaultSvgElementFactory";
-import { AttributeHandlerRegistry } from "./extension/AttributeHandlerRegistry";
-import { TreeDecoratorRegistry } from "./extension/TreeDecoratorRegistry";
-import { createBuiltinCommandRegistry } from "./plugins/builtin/BuiltinCommandPlugin";
+import { createPluginContext } from "./extension/PluginContext";
 import { SvgExportVisitor } from "./visitor/SvgExportVisitor";
 import { SvgParser } from "./parser/SvgParser";
 import { SvgReader } from "./parser/SvgReader";
+import {
+  activateBuiltinPlugin,
+  activateDefaultOptionalPlugins,
+  activatePluginsFromConfig,
+} from "./plugins/loader/DefaultPlugins";
 import type { OutputWriter } from "./io/OutputWriter";
 import type { TextFileStore } from "./io/TextFileStore";
 import type { TextFileWriter } from "./io/TextFileWriter";
+
+interface ConfigArgument {
+  readonly configPath?: string;
+  readonly invalid: boolean;
+}
+
+/** 仅支持 `--config <path>` 与 `--config=<path>`；不给参数时使用代码装配。 */
+function parseConfigArgument(argv: readonly string[]): ConfigArgument {
+  let configPath: string | undefined;
+  let invalid = false;
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index];
+    if (argument === undefined) {
+      continue;
+    }
+    if (argument === "--config") {
+      const value = argv[index + 1];
+      if (value === undefined || value.length === 0) {
+        invalid = true;
+        configPath = undefined;
+      } else {
+        configPath = value;
+        index += 1;
+      }
+    } else if (argument.startsWith("--config=")) {
+      const value = argument.slice("--config=".length);
+      if (value.length === 0) {
+        invalid = true;
+        configPath = undefined;
+      } else {
+        configPath = value;
+      }
+    }
+  }
+  return invalid ? { invalid } : configPath === undefined ? { invalid: false } : { configPath, invalid: false };
+}
 
 /** 进程入口：装配所有协作者（唯一允许直接 new 具体实现的地方）并启动 REPL。 */
 function main(): void {
@@ -26,15 +65,23 @@ function main(): void {
     },
   };
 
+  const configArgument = parseConfigArgument(process.argv.slice(2));
+  const context = createPluginContext();
+  activateBuiltinPlugin(context, output);
+  if (configArgument.invalid) {
+    output.writeLine("error: invalid plugin config");
+    activateDefaultOptionalPlugins(context, output);
+  } else if (configArgument.configPath !== undefined) {
+    activatePluginsFromConfig(configArgument.configPath, context, output);
+  } else {
+    activateDefaultOptionalPlugins(context, output);
+  }
+
   const canvas = new Canvas(new DefaultContainerFactory());
   const echo = new ConsoleEchoObserver(output);
   canvas.attach(echo);
 
-  const shapeFactory = new DefaultSvgElementFactory();
-  const shapes = shapeFactory.getRegistry();
-  const commands = createBuiltinCommandRegistry();
-  const decorators = new TreeDecoratorRegistry();
-  const attributes = new AttributeHandlerRegistry();
+  const shapeFactory = new DefaultSvgElementFactory(context.shapes);
   const fileStore: TextFileStore = {
     readText: (path: string): string => readFileSync(path, "utf8"),
   };
@@ -56,10 +103,10 @@ function main(): void {
     manager,
     echo,
   }, {
-    commands,
-    shapes,
-    decorators,
-    attributes,
+    commands: context.commands,
+    shapes: context.shapes,
+    decorators: context.decorators,
+    attributes: context.attributes,
   });
 
   const app = new CliApp({

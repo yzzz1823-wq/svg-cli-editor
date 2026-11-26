@@ -190,7 +190,7 @@ describe("CommandFactory", () => {
   it("未知命令抛出带提示的 CliError", () => {
     const { factory } = createHarness();
     expect(() => factory.create(parse("fly away"))).toThrow(CliError);
-    expect(() => factory.create(parse("fly away"))).toThrow(/未知命令/);
+    expect(() => factory.create(parse("fly away"))).toThrow(/unknown command: fly/);
   });
 
   it("add 缺少参数时给出用法提示", () => {

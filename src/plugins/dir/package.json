@@ -1,0 +1,12 @@
+{
+  "name": "@svgframe/plugin-dir",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.ts",
+  "contributes": {
+    "shapes": [],
+    "commands": ["dir"],
+    "decorators": [],
+    "attributes": []
+  }
+}

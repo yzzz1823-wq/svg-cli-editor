@@ -49,7 +49,7 @@ describe("可选扩展缺失时的缺省行为", () => {
     );
 
     expect(factory.findHandler("help")).toBeNull();
-    expect(() => factory.create({ verb: "help", args: [] })).toThrow(/未知命令/);
+    expect(() => factory.create({ verb: "help", args: [] })).toThrow(/unknown command: help/);
     expect(factory.findHandler("create")).toBeNull();
   });
 });
