@@ -9,6 +9,7 @@ import { CommandFactory } from "./cli/CommandFactory";
 import { ConsoleEchoObserver } from "./cli/ConsoleEchoObserver";
 import { DefaultSvgElementFactory } from "./parser/DefaultSvgElementFactory";
 import { createPluginContext } from "./extension/PluginContext";
+import { SaveEventBus } from "./extension/PluginHost";
 import { SvgExportVisitor } from "./visitor/SvgExportVisitor";
 import { SvgParser } from "./parser/SvgParser";
 import { SvgReader } from "./parser/SvgReader";
@@ -66,7 +67,10 @@ function main(): void {
   };
 
   const configArgument = parseConfigArgument(process.argv.slice(2));
-  const context = createPluginContext();
+  // 先建画布与保存总线：需要宿主状态的可选插件（如 modified-star）在激活时即绑定。
+  const canvas = new Canvas(new DefaultContainerFactory());
+  const saveEvents = new SaveEventBus();
+  const context = createPluginContext({ canvas, saveEvents });
   activateBuiltinPlugin(context, output);
   if (configArgument.invalid) {
     output.writeLine("error: invalid plugin config");
@@ -77,7 +81,6 @@ function main(): void {
     activateDefaultOptionalPlugins(context, output);
   }
 
-  const canvas = new Canvas(new DefaultContainerFactory());
   const echo = new ConsoleEchoObserver(output);
   canvas.attach(echo);
 
@@ -88,6 +91,7 @@ function main(): void {
   const fileWriter: TextFileWriter = {
     writeText: (path: string, content: string): void => {
       writeFileSync(path, content, "utf8");
+      saveEvents.publish();
     },
   };
   const reader = new SvgReader(new SvgParser(shapeFactory), fileStore);

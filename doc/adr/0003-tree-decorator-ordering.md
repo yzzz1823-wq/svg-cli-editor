@@ -1,8 +1,8 @@
 # ADR-0003：结构树行尾标签的状态、顺序与兼容
 
-- 状态：已采纳（Phase 2 里程碑 2 的接口部分）
+- 状态：已采纳（M2 接口 + M5 落地补充）
 - 日期：2026-11-26
-- 相关：`phase_cli_2.md` 第 5 节、`src/extension/TreeDecoratorRegistry.ts`
+- 相关：`phase_cli_2.md` 第 5 节、`src/extension/TreeDecoratorRegistry.ts`、`doc/adr/0007-modified-star-dirty-semantics.md`
 
 ## 背景
 
@@ -31,6 +31,23 @@ Phase 2 要求树行尾标签由插件提供，且**渲染器与内核无需因�
 - 代价：decorator 若需要“保存后清除”之类的跨命令状态，必须自行挂接 `CanvasObserver` 或由后续里程碑在
   组合根显式协调；本阶段不引入全局状态中心。
 
+## M5 落地补充（2026-11-26）
+
+M5 选择由组合根显式协调，而不是让每个 decorator 自己去猜保存时刻：
+
+1. `src/extension/PluginHost.ts` 新增 `SaveEventSource`（`subscribe(listener)` 返回取消函数）与
+   `PluginHost { canvas, saveEvents }`；`PluginContext.host` 为可选字段，保持旧测试与内建插件的四注册表
+   字面上下文兼容。
+2. 组合根先创建 `Canvas` 与 `SaveEventBus`，再 `createPluginContext({ canvas, saveEvents })`，真实
+   `TextFileWriter` 在 `writeFileSync` 成功后 `publish()`。因此“保存成功”只有一个事实来源，插件不依赖
+   `SaveCommand`/`CommandManager`。
+3. `modified-star` 的 `decorate` 只装饰有父节点的形状；未保存判定、祖先传播、保存基线均在 decorator
+   实例内完成，注册表仍按注册顺序拼接，不新增 priority。
+4. `tree` 表头（`svg WxH`）不是 `Shape`，没有装饰点；规范中的 `svg (800x600) *` 只示意标签格式，
+   M5 不为此修改渲染器。若未来需要根标记，应新增文档级扩展点，而不是让 decorator 返回完整行。
+
+M5 的详细语义、被否方案与验证见 `doc/adr/0007-modified-star-dirty-semantics.md`。
+
 ## 备选方案
 
 - **在 `TreeRenderVisitor` 中硬编码 `*` / `(box)`**：新增标签仍要改渲染器，违反扩展点目标，拒绝。
@@ -44,3 +61,5 @@ Phase 2 要求树行尾标签由插件提供，且**渲染器与内核无需因�
 - `tests/extension/TreeDecoratorRegistry.test.ts`：注册顺序、重复注册、空标签过滤、无标签时不变。
 - `tests/visitor/TreeRenderVisitor.test.ts`（Phase 1）继续断言精确树文本。
 - `tests/cli/CliGolden.test.ts` 锁定 `tree` 在默认装配下的逐字节输出。
+- M5 追加：`tests/plugins/modified-star/ModifiedStarTreeDecorator.test.ts` 覆盖 `*` 状态机与祖先传播；
+  `tests/plugins/box/BoxTreeDecorator.test.ts` 断言 `[box] *` 按注册顺序共存。

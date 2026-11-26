@@ -377,7 +377,7 @@ function main(): void {
   const baseTotals = totalsOf(baseStats);
   const currentTotals = totalsOf(currentStats);
   const report: string[] = [
-    "# Phase 2 里程碑 4 度量报告",
+    "# Phase 2 里程碑 5 度量报告",
     "",
     `- 基准标签：\`${BASE_TAG}\``,
     `- 当前版本：\`${HEAD}\` + 工作区改动`,
@@ -452,18 +452,19 @@ function main(): void {
     "",
     "## 结论",
     "",
-    "- 六种内建图形与 Phase 1 命令仍由内置插件装配；M4 新增 `src/plugins/box/`（Box、shape provider、tree decorator、attribute handler 与独立 manifest），只通过三个扩展点接入，未修改内核与 `TreeRenderVisitor`。",
-    "- box 以 `data-kind=\"box\"` 作为读回标记，provider 优先级高于内建 `g`，`finalizeRead` 原子校验必要子部件；禁用插件时由内建 `Group` 降级读回并保留标记。",
-    "- 属性联动在 `AttributeTransaction` 内更新背景矩形与居中文本，一次 `set` 一个事件、一个 undo 单元；非法尺寸中途回滚，不产生事件也不入栈。",
-    "- `tests/` 新增 5 个 box 套件，覆盖创建/树标记/属性联动/事务回滚/保存读回/禁用降级，并扩展代码与配置装配一致性。",
+    "- 六种内建图形与 Phase 1 命令仍由内置插件装配；M3 的 loader 与 stats/dir、M4 的 `src/plugins/box/`、M5 的 `src/plugins/modified-star/` 都只通过扩展点接入，`TreeRenderVisitor` 未因新增标签改动。",
+    "- M5 新增 `src/extension/PluginHost.ts`（`SaveEventSource`/`SaveEventBus`/`PluginHost`）与可选 `PluginContext.host`；组合根先建 Canvas 与保存总线，再激活插件，只有 `writeFileSync` 成功后才发布保存事件。因此 kernel 侧的 `src/extension/` 行数有增量，但领域模型与渲染器仍为零 diff。",
+    "- `modified-star` 用内容签名对比保存基线：签名含 tag、几何/样式、排序属性、父名、兄弟序号与容器子节点名；保存、构造、换文档时捕获基线，后代变脏时所有祖先标脏，undo 回到保存点即清除，无需命令层广播编辑事件。",
+    "- 与 `[box]` 装饰器按注册顺序共存为 `[box] *`，两插件互不 import；根表头 `svg WxH` 没有装饰点，规范中的根星号仅示意格式。",
+    "- `tests/` 新增 `modified-star` 套件（10 例），覆盖创建/保存清除/再次编辑/undo 回保存点、祖先传播、子节点增删、resize、read 重置、共存与无宿主降级；当前 53 套件 / 375 例全绿。",
     "- 本报告由 `npm run metrics`（`scripts/metrics.ts`）自动生成。",
     "",
   ];
 
   fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  fs.writeFileSync(path.join(OUTPUT_DIR, "phase2-m4.md"), report.join("\n"), "utf8");
+  fs.writeFileSync(path.join(OUTPUT_DIR, "phase2-m5.md"), report.join("\n"), "utf8");
   fs.writeFileSync(
-    path.join(OUTPUT_DIR, "phase2-m4.json"),
+    path.join(OUTPUT_DIR, "phase2-m5.json"),
     JSON.stringify(
       {
         baseTag: BASE_TAG,

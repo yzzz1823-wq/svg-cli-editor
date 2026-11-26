@@ -4,4 +4,6 @@ import type { Shape } from "../core/Shape";
 export interface TreeDecorator {
   getName(): string;
   decorate(shape: Shape): string | null;
+  /** 可选的生命周期钩子：注销时释放观察者、订阅等外部资源。 */
+  dispose?(): void;
 }

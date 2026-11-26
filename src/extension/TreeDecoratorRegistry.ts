@@ -24,6 +24,7 @@ export class TreeDecoratorRegistry {
     }
     this.decorators.splice(index, 1);
     this.names.delete(decorator.getName());
+    decorator.dispose?.();
   }
 
   decorate(shape: Shape): string {

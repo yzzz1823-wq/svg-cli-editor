@@ -14,7 +14,7 @@ describe("BoxTreeDecorator", () => {
     expect(decorator.decorate(new Rect("r1", 0, 0, 1, 1))).toBeNull();
   });
 
-  it("tree 在 box 行尾追加标记，普通 g 不受影响", () => {
+  it("tree 同时显示 [box] 类型标签与 modified-star", () => {
     const harness = createCliHarness({ optionalPlugins: true });
     harness.executeLine('create box n1 120 100 160 60 "开始"');
     harness.executeLine("create g g1");
@@ -25,10 +25,10 @@ describe("BoxTreeDecorator", () => {
     expect(tree).toBe(
       [
         "svg 800x600",
-        "├─ n1 [g] [box]",
-        "│  ├─ n1-rect [rect]",
-        '│  └─ n1-label [text] "开始"',
-        "└─ g1 [g]",
+        "├─ n1 [g] [box] *",
+        "│  ├─ n1-rect [rect] *",
+        '│  └─ n1-label [text] "开始" *',
+        "└─ g1 [g] *",
       ].join("\n"),
     );
   });

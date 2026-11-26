@@ -5,7 +5,6 @@ import { createPluginContext } from "../../src/extension/PluginContext";
 import { Box } from "../../src/plugins/box";
 import {
   activateBuiltinPlugin,
-  activateDefaultOptionalPlugins,
   activatePluginsFromConfig,
 } from "../../src/plugins/loader/DefaultPlugins";
 import { createCliHarness } from "../helpers/CliHarness";
@@ -62,30 +61,27 @@ describe("配置化插件装配", () => {
   });
 
   it("代码装配与根配置装配产生相同会话输出", () => {
-    const codeContext = createPluginContext();
-    const codeActivation = new FakeOutputWriter();
-    activateBuiltinPlugin(codeContext, codeActivation);
-    activateDefaultOptionalPlugins(codeContext, codeActivation);
+    const code = createCliHarness({ optionalPlugins: true });
+    const config = createCliHarness({ configPath: ROOT_CONFIG });
 
-    const configContext = createPluginContext();
-    const configActivation = new FakeOutputWriter();
-    activateBuiltinPlugin(configContext, configActivation);
-    expect(activatePluginsFromConfig(ROOT_CONFIG, configContext, configActivation)).toBe(true);
-    expect(configActivation.linesWritten()).toEqual([]);
-
-    expect(codeContext.shapes.supportsCreate("box")).toBe(true);
-    expect(configContext.shapes.supportsCreate("box")).toBe(true);
+    expect(code.output.linesWritten()).toEqual([]);
+    expect(config.output.linesWritten()).toEqual([]);
+    expect(code.context.shapes.supportsCreate("box")).toBe(true);
+    expect(config.context.shapes.supportsCreate("box")).toBe(true);
     expect(
-      configContext.decorators.getDecorators().map((decorator) => decorator.getName()),
-    ).toContain("box-type-label");
+      config.context.decorators.getDecorators().map((decorator) => decorator.getName()),
+    ).toEqual(
+      expect.arrayContaining(["box-type-label", "modified-star"]),
+    );
 
-    const code = createCliHarness({ pluginContext: codeContext });
-    const config = createCliHarness({ pluginContext: configContext });
     for (const line of [
       "create rect r1 0 0 10 10",
       'create box n1 120 100 160 60 "开始"',
       "tree",
+      "save out.svg",
+      "tree",
       "set n1 width 200",
+      "tree",
       "stats",
       "dir",
       "help",
