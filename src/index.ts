@@ -8,6 +8,9 @@ import { CliParser } from "./cli/CliParser";
 import { CommandFactory } from "./cli/CommandFactory";
 import { ConsoleEchoObserver } from "./cli/ConsoleEchoObserver";
 import { DefaultSvgElementFactory } from "./parser/DefaultSvgElementFactory";
+import { AttributeHandlerRegistry } from "./extension/AttributeHandlerRegistry";
+import { TreeDecoratorRegistry } from "./extension/TreeDecoratorRegistry";
+import { createBuiltinCommandRegistry } from "./plugins/builtin/BuiltinCommandPlugin";
 import { SvgExportVisitor } from "./visitor/SvgExportVisitor";
 import { SvgParser } from "./parser/SvgParser";
 import { SvgReader } from "./parser/SvgReader";
@@ -28,6 +31,10 @@ function main(): void {
   canvas.attach(echo);
 
   const shapeFactory = new DefaultSvgElementFactory();
+  const shapes = shapeFactory.getRegistry();
+  const commands = createBuiltinCommandRegistry();
+  const decorators = new TreeDecoratorRegistry();
+  const attributes = new AttributeHandlerRegistry();
   const fileStore: TextFileStore = {
     readText: (path: string): string => readFileSync(path, "utf8"),
   };
@@ -46,6 +53,13 @@ function main(): void {
     fileWriter,
     reader,
     output,
+    manager,
+    echo,
+  }, {
+    commands,
+    shapes,
+    decorators,
+    attributes,
   });
 
   const app = new CliApp({

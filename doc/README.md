@@ -1,14 +1,125 @@
+仓库地址：https://github.com/yzzz1823-wq/svg-cli-editor
+交付标签：final
+文档路径：doc/README.md
+
 # SVG CLI 编辑器 · 架构方案与过程记录
 
 > 用 TypeScript + Node.js 实现的命令行 SVG 编辑器：REPL 逐行读取命令，在内存中维护一棵 SVG 元素树，
 > 命令通过 Command 模式支持 undo/redo，`save` / `read` 与 `.svg` 文件互转。
-> 当前规模：**32 个测试套件、264 个测试用例 100% 通过**，`npx tsc --noEmit` 零报错。
+> 当前规模：**40 个测试套件、289 个测试用例 100% 通过**，`npx tsc --noEmit` 零报错。
+> Phase 2 里程碑 2 已完成：六种内建图形与全部内建命令改由 `src/extension/` 的四个扩展点注册装配，Phase 1 的 32 套件 / 264 用例保持全绿，CLI 输出逐字节不变。
 >
 > ```bash
 > npm run cli        # 启动 REPL（ts-node src/index.ts）
 > npm test           # Jest 全量单测（jest --runInBand）
 > npx tsc --noEmit   # 静态类型检查
+> npm run metrics    # 与 final 标签对比并生成 docs/metrics/phase2-m2.md
 > ```
+
+---
+
+## Phase 2 里程碑 2：CLI 插件式重构（当前增量）
+
+> 本节记录 `final` 之后新增的扩展点骨架与无损迁移；Phase 1 的架构说明与过程记录保留在后续章节。
+> 本阶段**只**完成接口、注册表、默认内建能力迁移与契约测试；`stats`、`dir`、`box`、`modified-star`
+> 与 `plugins.config.json` 加载器留给后续里程碑，接口中已预留 `finalizeRead` 等钩子。
+
+### P2.1 四个扩展点
+
+| 扩展点 | 接口位置 | 职责 | 内核如何使用 |
+| --- | --- | --- | --- |
+| `ShapeProvider` | `src/extension/ShapeProvider.ts` | 一种图形类型同时负责 CLI 创建与 SVG 标签读回 | `ShapeRegistry` 按类型名创建、按 `canRead`/`getPriority` 读回，子树构建完后调用可选 `finalizeRead` |
+| `CommandHandler` + `CommandRegistry` | `src/extension/CommandHandler.ts`、`CommandRegistry.ts` | 命令注册、别名、`help` 行聚合与调用翻译 | `CliApp` 只依赖 `CommandResolver`；`CommandRegistry` 返回 `CommandRequest`（`managed` / `direct`），不再 `switch (verb)` |
+| `TreeDecorator` + `TreeDecoratorRegistry` | `src/extension/TreeDecorator.ts`、`TreeDecoratorRegistry.ts` | 在结构树每行行尾追加标签 | `TreeRenderVisitor` 只调用注册表；无标签时输出逐字节不变 |
+| `AttributeHandler` + `AttributeHandlerRegistry` | `src/extension/AttributeHandler.ts`、`AttributeHandlerRegistry.ts` | 某类图形对特定属性的领域化修改、优先级/组合规则 | `SetAttributeCommand` 在 `AttributeTransaction` 中调用 handler；一次 `set` 一个 undo 单元，失败整体回滚 |
+
+默认装配不隐式注入能力：`createBuiltinShapeRegistry()` / `createBuiltinCommandRegistry()` 显式激活
+`BuiltinShapePlugin` / `BuiltinCommandPlugin`；空注册表不会凭空提供内建图形或命令。
+
+### P2.2 目录与装配
+
+| 目录 / 文件 | Phase 2 职责 |
+| --- | --- |
+| `src/extension/` | 内核侧扩展点接口、请求/上下文值对象、四个注册表、`AttributeTransaction`、`Plugin`/`PluginContext` |
+| `src/plugins/builtin/shapes/` | 六种内建图形的 `ShapeProvider`（`Group`/`Rect`/`Circle`/`Ellipse`/`Line`/`Text`） |
+| `src/plugins/builtin/commands/` | 19 个内建 `CommandHandler`（`undo` 同时承载 `redo`，`delete`/`move`/`exit` 带旧别名，`add` 为隐藏兼容命令） |
+| `src/plugins/builtin/BuiltinShapePlugin.ts` | 内建图形注册插件 + `createBuiltinShapeRegistry()` |
+| `src/plugins/builtin/BuiltinCommandPlugin.ts` | 按旧 `help` 顺序注册内建命令 + `createBuiltinCommandRegistry()` |
+| `src/cli/CommandFactory.ts` | 兼容适配器：保留旧构造签名与 `create()`，内部委托 `CommandRegistry`/`CommandResolver` |
+| `src/parser/DefaultSvgElementFactory.ts` | 兼容适配器：保留 `SvgElementFactory.create()`，内部委托 `ShapeRegistry` |
+| `src/index.ts` | 组合根：创建四个注册表、激活内建插件、注入 `CommandFactory` 与 `CliApp` |
+
+依赖方向是单向的：
+
+```text
+src/index.ts（组合根）
+   ├──> src/plugins/builtin（装配内建实现）
+   ├──> src/cli（驱动）
+   │       └──> src/extension（只依赖接口）
+   ├──> src/parser（只依赖 SvgElementFactory 接口）
+   └──> src/core / src/shapes / src/visitor / src/io / src/errors
+
+src/plugins/builtin ──> src/extension（接口）
+                    └──> src/core / src/shapes / src/command / src/visitor / src/parser / src/io
+src/extension ──> src/core / src/command / src/visitor / src/parser / src/io / src/errors
+```
+
+`src/extension/` 不 import `src/cli` 或 `src/plugins`；命令层通过 `src/io/EchoSilencer.ts` 端口使用回显抑制，
+不再反向依赖 `ConsoleEchoObserver`；`ParsedInvocation` 只是 `CommandInvocation` 的兼容别名。
+
+### P2.3 关键数据流
+
+**命令分发**（保留 Phase 1 的未知命令/文档门禁顺序）：
+
+```text
+CliApp.executeLine
+  → resolver.findHandler(verb)
+  → handler.requiresDocument()
+  → handler.create(invocation, context) : CommandRequest
+      ├─ managed → CommandManager.execute(command)   // 编辑命令，入 undo 栈
+      └─ direct  → command.execute()                 // help/tree/show/undo/redo/exit/无参 canvas
+```
+
+**图形创建与读回**：
+
+```text
+create/add → Create/AddCommandHandler → ShapeRegistry
+  → provider.createFromPositional / createFromAttributes → Shape
+read       → SvgParser → ShapeRegistry.create(tag, ...)
+  → provider.canRead → provider.read → 递归 buildChildren → provider.finalizeRead?
+```
+
+**属性修改事务**：
+
+```text
+set <id> <attr> <value>
+  → SetCommandHandler → AttributeHandlerRegistry.resolve(shape, attr)
+      ├─ 命中 → SetAttributeCommand(options) → AttributeTransaction
+      │           handler.apply(...) 逐次写入；成功 commit（唯一 set 事件）
+      │           抛错 → rollback（静默恢复）→ rethrow；CommandManager 不入栈
+      └─ 未命中 → Phase 1 内核白名单（AttributePatchParser）→ 旧快照路径
+```
+
+`AttributeTransaction` 在首次写入前按图形快照（`captureState`），因此一个 `set` 无论写多少子部件都只对应
+一个 undo 单元；`undo()` 逆序写回并再发一次 `set` 事件。组合规则为“优先级降序 + 注册序升序”，
+`exclusive` 截断、`chain` 继续累积。
+
+### P2.4 设计记录（ADR）与度量
+
+| 记录 | 内容 |
+| --- | --- |
+| [`doc/adr/0001-extension-registry-boundaries.md`](adr/0001-extension-registry-boundaries.md) | 内核只依赖接口、默认插件装配、兼容适配器与禁用行为 |
+| [`doc/adr/0002-attribute-handler-transaction.md`](adr/0002-attribute-handler-transaction.md) | 属性处理器如何定位目标、组合、事务、回滚与 undo |
+| [`doc/adr/0003-tree-decorator-ordering.md`](adr/0003-tree-decorator-ordering.md) | 行尾标签的状态封装、注册顺序与无标签逐字节兼容 |
+| [`doc/adr/0004-command-dispatch-and-help.md`](adr/0004-command-dispatch-and-help.md) | 命令分发、help 聚合、别名与 Phase 1 错误顺序兼容 |
+
+度量脚本 `scripts/metrics.ts` 以 `final` 标签为基准，对比当前工作区的文件清单、行数与 TypeScript AST
+圈复杂度（排除 `vscode-svg-ext/`、`node_modules/`、`docs/images/`、`docs/metrics/` 等），产物为
+[`docs/metrics/phase2-m2.md`](../docs/metrics/phase2-m2.md) 与 `.json`。
+
+**本阶段明确不做**：`stats`/`dir` 命令插件、`box` 复合图形与 `set label`/`fill` 传播、`modified-star`
+与 `(box)` 树标签、`plugins.config.json` 加载器与插件清单校验。它们将在下一阶段逐个接入，本阶段只保证
+扩展点就位、默认装配可用、Phase 1 行为零变化。
 
 ---
 
@@ -20,17 +131,19 @@
 
 | 目录 | 职责 | 主要类型 |
 | --- | --- | --- |
-| `src/errors/` | 统一异常体系，所有可预期失败都转成可读文案 | `EditorError`、`CommandError`、`ParseError`、`SvgParseError`、`CliError` |
+| `src/errors/` | 统一异常体系，所有可预期失败都转成可读文案 | `EditorError`、`CommandError`、`ParseError`、`SvgParseError`、`CliError`、`PluginError` |
 | `src/core/` | 领域内核：图形基类、组合结构、画布聚合根、样式/属性值对象、事件与观察者、容器工厂接口 | `Shape`、`Container`、`Canvas`、`ShapeStyle`、`SvgAttributes`、`AttributePatch`、`CanvasEvent`、`CanvasSubject`、`CanvasObserver`、`ContainerFactory`、`DefaultContainerFactory` |
 | `src/shapes/` | 六种具体图形的几何与组合实现；只实现自己的几何钩子 | `Rect`、`Circle`、`Ellipse`、`Line`、`Text`、`Group` |
 | `src/visitor/` | 对图形的"整类操作"：树形渲染、SVG 序列化、属性明细 | `ShapeVisitor`、`TreeRenderVisitor`、`SvgExportVisitor`、`ShapeDetailVisitor` |
-| `src/command/` | 命令抽象、撤销/重做栈、全部编辑命令 | `Command`、`BaseCommand`、`HistoryStack`、`CommandManager`，以及 `AddShapeCommand`、`RemoveShapeCommand`、`TranslateShapeCommand`、`ScaleShapeCommand`、`SetAttributeCommand`、`GroupCommand`、`UngroupCommand`、`AddToContainerCommand`、`BringToFrontCommand`、`SendToBackCommand`、`ShowCommand`、`InitCommand`、`CanvasCommand`、`ReadCommand`、`SaveCommand` |
-| `src/cli/` | 交互层：行解析、命令装配、REPL 驱动、终端回显观察者 | `CliParser`、`CliApp`、`CommandFactory`、`ParsedInvocation`、`ConsoleEchoObserver`、`LineReader` |
-| `src/parser/` | 手写 XML 解析与 SVG → 领域对象的映射 | `XmlTokenizer`、`XmlElement`、`SvgParser`、`SvgReader`、`ParsedDocument`、`SvgElementFactory`、`DefaultSvgElementFactory` |
-| `src/io/` | 外部 IO 端口（只定义接口，实现由入口注入） | `TextFileStore`、`TextFileWriter`、`OutputWriter` |
-| `src/index.ts` | **组合根**：唯一允许 `new` 具体实现、组装依赖并启动 REPL 的地方 | `main()` |
+| `src/command/` | 命令抽象、撤销/重做栈、全部编辑命令与 CLI 控制命令 | `Command`、`BaseCommand`、`HistoryStack`、`CommandManager`、`SetAttributeCommand`、`AttributePatchParser`，以及编辑命令与 `HelpCommand`/`TreeCommand`/`CanvasInfoCommand`/`UndoCommand`/`RedoCommand`/`ExitCommand` |
+| `src/extension/` | **Phase 2 内核扩展点**：接口、注册表、插件上下文、属性事务 | `ShapeProvider`、`ShapeRegistry`、`CommandHandler`、`CommandRegistry`、`CommandResolver`、`CommandRequest`、`TreeDecorator`、`TreeDecoratorRegistry`、`AttributeHandler`、`AttributeHandlerRegistry`、`AttributeTransaction`、`Plugin`、`PluginContext` |
+| `src/plugins/builtin/` | **Phase 2 默认插件**：六图形 provider + 内建命令 handler + 两个 `Plugin` 实现 | `BuiltinShapePlugin`、`BuiltinCommandPlugin`、各 `*ShapeProvider`、各 `*CommandHandler` |
+| `src/cli/` | 交互层：行解析、REPL 驱动、终端回显观察者、命令兼容适配器 | `CliParser`、`CliApp`、`CommandFactory`、`ParsedInvocation`（`CommandInvocation` 别名）、`ConsoleEchoObserver`、`LineReader` |
+| `src/parser/` | 手写 XML 解析与 SVG → 领域对象的映射 | `XmlTokenizer`、`XmlElement`、`SvgParser`、`SvgReader`、`ParsedDocument`、`SvgElementFactory`、`DefaultSvgElementFactory`（`ShapeRegistry` 兼容适配器） |
+| `src/io/` | 外部 IO 端口（只定义接口，实现由入口注入） | `TextFileStore`、`TextFileWriter`、`OutputWriter`、`EchoSilencer` |
+| `src/index.ts` | **组合根**：创建四个注册表、激活内建插件、组装依赖并启动 REPL | `main()` |
 
-`tests/` 按被测模块分目录：`tests/core/`（含 Shape 基类与 Canvas/Container 组合语义）、`tests/visitor/`、`tests/parser/`、`tests/command/`、`tests/cli/`，另有 `tests/helpers/` 存放测试替身（`StubShape`、`StubContainerFactory`、`FakeOutputWriter`、`CliHarness` 等）；`shapes/` 与 `io/`、`errors/` 的细节通过上述用例间接覆盖。
+`tests/` 按被测模块分目录：`tests/core/`（含 Shape 基类与 Canvas/Container 组合语义）、`tests/visitor/`、`tests/parser/`、`tests/command/`、`tests/cli/`、`tests/extension/`（四个注册表与 provider 契约）、`tests/plugins/`（默认装配/禁用行为），另有 `tests/helpers/` 存放测试替身（`StubShape`、`StubContainerFactory`、`FakeOutputWriter`、`CliHarness` 等）；`shapes/` 与 `io/`、`errors/` 的细节通过上述用例间接覆盖。
 
 ### 1.2 组件图（PlantUML）
 
@@ -46,14 +159,14 @@ package "组合根" {
 package "cli/ 交互层" {
   [CliApp\nREPL 驱动] as CliApp
   [CliParser\n行 → ParsedInvocation] as CliParser
-  [CommandFactory\n命令装配 + 两处分派] as CommandFactory
+  [CommandFactory / CommandResolver\n注册表兼容适配器] as CommandFactory
   [ConsoleEchoObserver] as Echo
 }
 
 package "command/ 命令层" {
   [CommandManager\nundo/redo] as Manager
   [HistoryStack\n容量 100] as History
-  [具体命令 ×15] as Commands
+  [具体命令 ×21] as Commands
 }
 
 package "core/ + shapes/ 领域层" {
@@ -84,7 +197,8 @@ Index --> Shapes
 CliApp --> CliParser
 CliApp --> Manager
 CliApp --> Echo
-CliApp --> TreeVisitor
+CliApp --> CommandFactory : resolve
+Commands --> TreeVisitor
 CommandFactory --> Commands
 CommandFactory --> Shapes
 Manager --> History
@@ -107,7 +221,9 @@ Parser --> Errors
 @enduml
 ```
 
-（箭头表示"依赖/调用"方向；`Shapes --> TreeVisitor` 是 `accept()` 的静态分派入口，实际实现类由调用方注入。）
+（箭头表示"依赖/调用"方向；`Shapes --> TreeVisitor` 是 `accept()` 的静态分派入口，实际实现类由调用方注入。
+本图保留 Phase 1 组件关系；Phase 2 新增的四个扩展点与插件包见上文 P2.2，`CommandFactory` 已退化为
+`CommandRegistry` 的兼容适配器，`tree` 渲染由 `TreeCommand` 触发。）
 
 ### 1.3 设计模式的落地
 
@@ -122,7 +238,7 @@ Parser --> Errors
   - `redo()`：弹出 redo 栈顶、重新 `execute()`、压回 undo 栈；
   - 空栈时 `undo/redo` 抛 `CommandError`。
 - **一条编辑命令 = 一个撤销单元**：`group g1 r1 c1 t1` 整体一个单元；`RemoveShapeCommand` 在撤销时按"原父容器 + 原下标"精确插回；`GroupCommand` 记住每个成员的原父容器与下标；`UngroupCommand` 记住成员名单与组的位置，撤销时重新成组并插回原位。
-- 文档类命令 `InitCommand`、`ReadCommand`、`SaveCommand`、`CanvasCommand`（改尺寸）返回 `isUndoable() = false`，执行后双栈清空；显示类 `tree` / `show` / `help` 由 `CliApp` 直接执行，不经过 `CommandManager`。
+- 文档类命令 `InitCommand`、`ReadCommand`、`SaveCommand`、`CanvasCommand`（改尺寸）返回 `isUndoable() = false`，执行后双栈清空；显示/控制类 `tree` / `show` / `help` / `undo` / `redo` / `exit` 由注册表标记为 `direct`，由 `CliApp` 直接执行，不经过 `CommandManager`。
 
 #### 1.3.2 Composite 模式：`<g>` 与叶子统一操作
 
@@ -147,7 +263,7 @@ assertSupported()      // 基类提供：白名单校验，拒绝不支持的键
 
 - 六种图形只实现 `applyGeometry` / `captureGeometry` / `getTag` / `translate` / `scale` / `accept` 六个钩子，样式、快照格式、错误文案零复制。
 - `SetAttributeCommand` 在 `execute()` 里先 `captureState()` 存快照，再让 `Canvas.setShapeAttributes()` 调用 `applyPatch()`；`undo()` 把整份快照整体写回——**不依赖属性修改顺序**，避免在命令里写逐字段回滚。
-- 白名单（`fill`/`stroke`/`stroke-width`/`x`/`y`/…/`text`）在 `CommandFactory` 统一校验并报 `unknown attribute`；"该图形是否支持此几何键"再在 `Shape.assertSupported()` 做领域级二次校验，两层各司其职。
+- 旧式 `set a=b` 的属性名/别名映射在 `AttributePatchParser` 统一校验并报 `unknown attribute` / `不支持的属性`；"该图形是否支持此几何键"再在 `Shape.assertSupported()` 做领域级二次校验，两层各司其职。Phase 2 的 `AttributeHandler` 路径则先由注册表决定领域语义，未命中才回退到这条内核白名单。
 
 #### 1.3.4 Visitor 模式：不破坏封装的属性访问
 
@@ -166,20 +282,25 @@ assertSupported()      // 基类提供：白名单校验，拒绝不支持的键
 - `ConsoleEchoObserver` 实现 `CanvasObserver`，把事件翻译成 "`rect#r1 moved to (130,20)`" 这类回显；测试用 `RecordingObserver` 记录事件做断言。
 - 收益：命令只调用 `Canvas` 的领域方法，**回显与 CLI 完全解耦**；将来接入 GUI 或日志观察者只需新增 `CanvasObserver`。
 
-#### 1.3.6 仅有的两处按名字分派（规范 2.1，标注：**待重构 / 后续扩展插槽**）
+#### 1.3.6 两处按名字分派已收口为注册表（规范 2.1，Phase 2 已落地）
 
-规范 2.1 只允许两处"命令名/类型名 → 实现"的分派，本项目严格收口在 `src/cli/CommandFactory.ts`：
+Phase 1 允许的两处"命令名/类型名 → 实现"分派，在 Phase 2 里程碑 2 已全部迁到 `src/extension/` 的注册表；
+`CommandFactory` 与 `DefaultSvgElementFactory` 只保留兼容适配职责：
 
-| # | 位置 | 分派键 | 现状 | 规划 |
+| # | 原分派点 | 现注册表 | 内建装配 | 兼容适配器 |
 | --- | --- | --- | --- | --- |
-| 1 | `CommandFactory.create(invocation)` | 命令动词（`switch (verb)`） | 16 条分支覆盖 18 个命令动词，是**唯一**的命令分发点（`tree`/`show`/`undo`/`redo`/`help`/无参 `canvas` 由 `CliApp` 直接处理） | **待重构**为 `CommandRegistry`（命令名 → 工厂函数注册表）；本阶段保留 switch，因为分支少且类型错误能被编译器捕获 |
-| 2 | `CommandFactory.createShape(args)` | 图形类型（`switch (type)`） | 6 种内建类型，是**唯一**的图形创建分发点 | **待重构**为 `ShapeProvider` 插件注册表（类型名 → `{schema, create}`），`box` 插件即从该插槽接入；`DefaultSvgElementFactory.create(tag)` 是读入方向的同一插槽镜像 |
+| 1 | `CommandFactory.create(invocation)` 的 `switch (verb)` | `CommandRegistry` + `CommandHandler`（canonical/aliases/help/requiresDocument/create） | `BuiltinCommandPlugin` 按旧 help 顺序注册 19 个 handler（`add` 隐藏，`undo` 承载 `redo`） | `CommandFactory.create()` 委托 `createRequest().command` |
+| 2 | `CommandFactory.createShape(args)` 的 `switch (type)`；`DefaultSvgElementFactory.create(tag)` 的 `switch (tag)` | `ShapeRegistry` + `ShapeProvider`（创建名/add 名/`canRead`/`getPriority`/`read`/`finalizeRead?`） | `BuiltinShapePlugin` 注册六个 provider | `DefaultSvgElementFactory` 委托 `ShapeRegistry.create()` |
 
-除这两处外，全仓没有 `switch (tag)`、没有 `if (shape instanceof Rect)`：容器/叶子的差异靠 Composite 多态，整类操作差异靠 Visitor。
+除这两处外，全仓没有 `switch (tag)`、没有 `if (shape instanceof Rect)`：容器/叶子的差异靠 Composite 多态，
+整类操作差异靠 Visitor。新增图形或命令只需新增 provider/handler 并注册，内核与 `CliApp` 不需要改动。
+详见 [ADR-0001](adr/0001-extension-registry-boundaries.md)。
 
 ### 1.4 依赖方向规则
 
-**单向依赖链**：`errors` ← `core` ← `shapes` ← `visitor` / `parser` / `io` ← `command` ← `cli` ← `index.ts`（箭头指向依赖方）。
+**单向依赖链**：`errors` ← `core` ← `shapes` ← `visitor` / `parser` / `io` ← `command` ← `extension` ← `cli` ← `index.ts`；
+`extension` ← `plugins/builtin` ← `index.ts`（箭头指向依赖方）。`src/extension/` 不 import `src/cli` 或
+`src/plugins`；`src/cli/CliApp.ts` 只依赖 `CommandResolver` 接口。
 
 | 层 | 可以依赖 | 明确禁止 |
 | --- | --- | --- |
@@ -187,8 +308,10 @@ assertSupported()      // 基类提供：白名单校验，拒绝不支持的键
 | `core/` | `errors`、`visitor` 的**接口类型** | `shapes` 具体类（仅默认工厂一处装配例外）、`command`、`cli` |
 | `shapes/` | `core`、`visitor` 接口、`errors` | `command`、`cli`、`parser` |
 | `visitor/`、`parser/`、`io/` | `core`、`shapes`、`io` 端口 | `command`、`cli` |
-| `command/` | `core`、`shapes`、`visitor`、`parser`、`io` 端口、`errors` | **`cli` 的任何具体类**（`CliApp`、`CliParser`、`CommandFactory`、`ConsoleEchoObserver`） |
-| `cli/` | 以上所有层 | 不得被任何下层反向依赖 |
+| `command/` | `core`、`shapes`、`visitor`、`parser`、`io` 端口、`errors` | **`cli` 的任何具体类**（`CliApp`、`CliParser`、`CommandFactory`、`ConsoleEchoObserver`）；回显静默经 `io/EchoSilencer` 端口 |
+| `extension/` | `core`、`command`、`visitor`/`parser`/`io` 的**接口类型**、`errors` | `cli`、`plugins`、`index.ts`、任何具体插件；不反向依赖装配 |
+| `plugins/builtin/` | `extension` 接口、`core`/`shapes`/`command`/`visitor`/`parser`/`io` 公开抽象、`errors` | `cli`、`index.ts`、其他插件内部实现 |
+| `cli/` | `extension` 与以下各层 | 不得被任何下层反向依赖；`CommandFactory` 是兼容装配适配器，允许依赖 `plugins/builtin` |
 | `index.ts` | 所有层（组合根） | 除它之外不允许别处 `new` 具体实现 |
 
 **为什么禁止高层领域反向依赖 CLI 细节**：
@@ -197,26 +320,28 @@ assertSupported()      // 基类提供：白名单校验，拒绝不支持的键
 2. **可测试**：领域层只依赖 `ContainerFactory`、`OutputWriter`、`TextFileStore`、`TextFileWriter` 等端口接口，测试可以注入内存替身，不需要启动 REPL。
 3. **可演进**：换输出端（终端 → WebSocket）只改 `cli/` 与组合根，命令与领域零改动。
 
-**已登记的两处例外**（仅类型/装配级，不构成运行时反向依赖）：
+**已登记的装配/类型例外**（不构成内核反向依赖）：
 
 | 例外 | 说明 | 处理 |
 | --- | --- | --- |
 | `core/Shape.ts`、`shapes/*.ts` → `visitor/ShapeVisitor` | `import type` 仅类型引用，是 Visitor 模式固有的"双向协作"；编译后无任何运行时引用 | 接受；`accept()` 只声明接口，实现由调用方注入 |
 | `core/DefaultContainerFactory.ts` → `shapes/Group` | 默认装配实现，测试可替换为 `StubContainerFactory` | 登记为领域内默认装配；若严格分层可上移到组合根 |
+| `cli/CommandFactory.ts` → `plugins/builtin/*` | 旧构造签名兼容适配器，未显式注入注册表时装配内建插件 | 仅装配级；`CliApp` 只接触 `CommandResolver`，内核不依赖该适配器 |
+| `parser/DefaultSvgElementFactory.ts` → `plugins/builtin/BuiltinShapePlugin` | 旧 `SvgElementFactory` 签名兼容适配器 | 仅装配级；`SvgParser` 只依赖 `SvgElementFactory` 接口 |
 
 ### 1.5 变化点假设
 
 | # | 变化点 | 可能的影响面 | 预留的设计 / 结论 |
 | --- | --- | --- | --- |
-| 1 | **新增图形类型**（如 `box` 复合图形、ShapeProvider 插件） | 工厂分派、Visitor 接口、序列化标记 | 工厂分派已收口为一处并标注**待重构插槽**（`ShapeProvider` 注册表）；`box` 的子部件模板与 `set` 传播语义由插件提供，内核新增代码为 0。**代价已接受**：新增类型需要给 `ShapeVisitor` 加一个 `visitBox`，因为整类操作少、类型安全收益更大 |
+| 1 | **新增图形类型**（如 `box` 复合图形、ShapeProvider 插件） | 图形创建/读回、序列化标记 | `ShapeProvider` 注册表已落地；`box` 可注册更高优先级 provider，用 `finalizeRead` 校验必备子部件，并复用现有 `Group` 容器语义。**代价已接受**：若 box 需要独立 `show` 整类操作，仍需给 `ShapeVisitor` 加 `visitBox` |
 | 2 | **新的导出格式**（PNG / PDF / JSON） | 序列化逻辑 | 新增 `ShapeVisitor` 实现即可，图形类与命令零改动 |
-| 3 | **属性扩展**（渐变、字体、`transform`） | `AttributePatch`、白名单、各图形几何钩子 | `SvgAttributes` 保留"原样属性桶"用于序列化；白名单集中在 `CommandFactory`，几何键校验集中在 `Shape.assertSupported()`，扩展时两处同步即可 |
+| 3 | **属性扩展**（渐变、字体、`transform`） | `AttributePatch`、白名单、`AttributeHandler` | `SvgAttributes` 保留"原样属性桶"用于序列化；领域化属性由 `AttributeHandler` 注册表处理，未命中才走 `AttributePatchParser` 的 Phase 1 白名单；几何键校验集中在 `Shape.assertSupported()` |
 | 4 | **显示格式调整**（tree / show 文案） | 显示逻辑 | `TreeRenderVisitor` / `ShapeDetailVisitor` 独立，不影响领域与命令 |
 | 5 | **IO 通道变更**（浏览器下载、远程存储、内存） | 文件读写 | `TextFileStore` / `TextFileWriter` / `OutputWriter` 三个端口接口，入口注入实现 |
 | 6 | **撤销粒度调整**（宏命令、事务合并） | 历史管理 | `Command` 抽象 + `CommandManager` 隔离；可新增 `CompositeCommand` 组合多条命令，调用方不变 |
 | 7 | **交互通道增加**（GUI、agent 协议） | 驱动方式 | 命令层不依赖 cli，可直接复用 `CommandFactory` + `CommandManager`；REPL 只是其中一种驱动 |
 | 8 | **多文档 / 并发协作** | 全局状态 | **决定不留**：`Canvas` 是单文档聚合根，引入多文档需要文档会话层，本阶段无此需求，过早抽象会增加阅读成本 |
-| 9 | **运行时插件热加载** | 模块加载 | **决定不留**：`ShapeProvider` 只预留接口与注册表，不做模块加载器/沙箱；插件化阶段再评估安全与版本约束 |
+| 9 | **运行时插件热加载** | 模块加载 | **本阶段不做**：只落地注册表与 `Plugin`/`PluginContext`，`plugins.config.json` 加载器、清单校验、失败回滚与沙箱留到下一阶段 |
 | 10 | **几何变换矩阵**（旋转、斜切） | 各图形几何模型 | **决定不留**：当前命令集只有平移/等比缩放，引入矩阵会让 `tree`/`show` 的可读性变差；需要时在 `Shape` 增加 `transform` 钩子而非现在预留抽象 |
 
 ---
@@ -264,17 +389,19 @@ assertSupported()      // 基类提供：白名单校验，拒绝不支持的键
 
 | 方案中的模块 | 实际 | 备注 |
 | --- | --- | --- |
-| `src/errors/` | ✅ 5 个文件 | `EditorError` 及 4 个子类 |
+| `src/errors/` | ✅ 6 个文件 | `EditorError` 及 5 个子类（Phase 2 新增 `PluginError`） |
 | `src/core/` | ✅ 11 个文件 | 含执行期新增的 `AttributePatch`、`DefaultContainerFactory` |
 | `src/shapes/` | ✅ 6 个文件 | Rect / Circle / Ellipse / Line / Text / Group |
 | `src/visitor/` | ✅ 4 个文件 | 接口 + 3 个实现（`ShapeDetailVisitor` 为实现阶段新增） |
-| `src/command/` | ✅ 19 个文件 | 4 个基础设施 + 15 个具体命令 |
-| `src/cli/` | ✅ 6 个文件 | `OutputWriter` 已迁至 `src/io/`（见 3.3） |
-| `src/parser/` | ✅ 7 个文件 | 手写 tokenizer + 解析 + 读取 |
-| `src/io/` | ✅ 3 个文件 | `TextFileStore`、`TextFileWriter`、`OutputWriter` |
+| `src/command/` | ✅ 26 个文件 | Phase 1 的 19 个 + Phase 2 的 `HelpCommand`/`TreeCommand`/`CanvasInfoCommand`/`UndoCommand`/`RedoCommand`/`ExitCommand`/`AttributePatchParser` |
+| `src/extension/` | ✅ 20 个文件 | Phase 2 新增：四扩展点接口、请求/上下文、注册表、`AttributeTransaction`、`Plugin`/`PluginContext` |
+| `src/plugins/builtin/` | ✅ 30 个文件 | Phase 2 新增：6 个 provider、19 个 handler、`BaseShapeProvider`/`BaseCommandHandler`、2 个 `Plugin` |
+| `src/cli/` | ✅ 6 个文件 | `OutputWriter` 已迁至 `src/io/`；`CommandFactory` 变为注册表兼容适配器 |
+| `src/parser/` | ✅ 7 个文件 | 手写 tokenizer + 解析 + 读取；`DefaultSvgElementFactory` 变为 `ShapeRegistry` 适配器 |
+| `src/io/` | ✅ 4 个文件 | `TextFileStore`、`TextFileWriter`、`OutputWriter`、`EchoSilencer`（Phase 2 端口） |
 | `src/index.ts` | ✅ | 组合根 |
 
-执行期新增的类（`ShowCommand`、`AddToContainerCommand`、`BringToFrontCommand`、`SendToBackCommand`、`ShapeDetailVisitor`、`CliError`、`TextFileWriter`、`AttributePatch` 等）都落在**既有目录**内，属于"按职责归位"，未产生计划外的模块。
+执行期新增的类都落在**既有目录或 Phase 2 明确新增的 `src/extension/`、`src/plugins/builtin/`** 内，属于"按职责归位"。
 
 ### 3.2 依赖方向自查
 
@@ -286,15 +413,19 @@ assertSupported()      // 基类提供：白名单校验，拒绝不支持的键
 | `core/Shape.ts` | `CommandError`、`SvgAttributes`、`AttributePatch`(type)、`Container`(type)、`ShapeStyle`(type)、`ShapeVisitor`(type) | 同上；对 `visitor` 仅类型依赖（模式固有） |
 | `shapes/Group.ts` | `core/Container`、`core/ShapeStyle`、`ShapeVisitor`(type) | 只向下依赖领域 |
 | `command/ShowCommand.ts` | `visitor/ShapeDetailVisitor`、`BaseCommand`、`CommandError`、`io/OutputWriter`(type)、`core/Shape`(type) | **不**依赖 `cli` 具体类 |
-| `cli/CommandFactory.ts` | `command/*`、`shapes` 类型、`parser` 类型、`io` 类型、`errors` | 高层向低层依赖，方向正确 |
+| `command/UndoCommand.ts` | `CommandManager`(type)、`io/EchoSilencer`(type)、`io/OutputWriter`(type) | 不再依赖 `cli/ConsoleEchoObserver`，回显抑制走端口 |
+| `extension/CommandHandler.ts` | `CommandInvocation`、`CommandContext`(type)、`CommandRequest`(type) | 内核接口不 import `cli`/`plugins` |
+| `plugins/builtin/commands/CreateCommandHandler.ts` | `extension/*`、`command/AddShapeCommand`、`parser/SvgParseError`、`io` 端口 | 插件依赖公开扩展点与领域抽象 |
+| `cli/CommandFactory.ts` | `command/*`、`extension/*`、`plugins/builtin/*`、`parser`/`io` 类型、`errors` | 兼容装配适配器；`CliApp` 只依赖 `CommandResolver` |
 
 全仓检索确认：
 
 - `from "../cli/…"` 只出现在 `src/index.ts`（组合根）；
-- `from "../command/…"` 只出现在 `src/cli/` 与 `src/index.ts`；
+- `src/extension/` 中**没有**指向 `cli/` 或 `plugins/` 的 import；
+- `src/plugins/builtin/` 中**没有**指向 `cli/` 或 `src/index.ts` 的 import；
 - `core/`、`shapes/`、`visitor/`、`parser/`、`io/` 中**没有任何**指向 `cli/` 或 `command/` 的 import。
 
-**结论：无运行时反向依赖。**仅存 1.4 表中登记的两处类型级/装配级例外（`ShapeVisitor` 接口、`DefaultContainerFactory`），均不产生反向运行时依赖。
+**结论：内核无运行时反向依赖。**仅存 1.4 表中登记的装配/类型例外（`ShapeVisitor` 接口、`DefaultContainerFactory`、两个兼容适配器），均不把插件具体实现泄漏进内核。
 
 ### 3.3 修订记录
 
@@ -303,7 +434,8 @@ assertSupported()      // 基类提供：白名单校验，拒绝不支持的键
 | v1.0 | 初版架构方案（8 模块划分、Command/Composite/Visitor/Observer 草稿） |
 | v1.1 | CLI 规范化：`create` 位置参数与 `in` 子句、`move`、`delete`、`addto`、`front/back`、`show`、`canvas` 无参显示；`set` 白名单；帮助菜单清理旧名 |
 | v1.2 | 错误文案按规范 4.2 全盘审计与统一（`error:` 前缀、文档门禁、IO 错误包装） |
-| v1.3（本版） | 按课程规范 1.2/2.1 重写本文档为四大章节；补充 PlantUML 组件图、Template Method 与两处名字分派的说明；**将 `OutputWriter` 接口从 `src/cli/` 迁至 `src/io/`**，消除命令层对 CLI 包的唯一反向依赖 |
+| v1.3 | 按课程规范 1.2/2.1 重写本文档为四大章节；补充 PlantUML 组件图、Template Method 与两处名字分派的说明；**将 `OutputWriter` 接口从 `src/cli/` 迁至 `src/io/`**，消除命令层对 CLI 包的唯一反向依赖 |
+| v2.0（本版） | Phase 2 里程碑 2：新增四个扩展点与注册表、六图形/命令迁移、`AttributeTransaction`、`TreeDecorator`、兼容适配器、`EchoSilencer` 端口、40 套件/289 用例与 `docs/metrics` |
 
 ---
 
@@ -311,7 +443,7 @@ assertSupported()      // 基类提供：白名单校验，拒绝不支持的键
 
 ### 4.1 坚持 TDD：红 → 绿 → 重构
 
-每个功能都先写会失败的测试，再写刚好通过的最小实现，最后在既有测试保护下重构（例如把 `OutputWriter` 迁到 `io/` 时，264 例测试原样通过）：
+每个功能都先写会失败的测试，再写刚好通过的最小实现，最后在既有测试保护下重构（例如把 `OutputWriter` 迁到 `io/` 时，264 例测试原样通过；Phase 2 迁移六图形与全部命令时，Phase 1 的 264 例也零改动通过）：
 
 | 阶段 | 新增用例 | 累计 |
 | --- | --- | --- |
@@ -321,22 +453,25 @@ assertSupported()      // 基类提供：白名单校验，拒绝不支持的键
 | CLI 层（解析、工厂、REPL 驱动、回显） | 42 | 174 |
 | scale / set 领域封装 | 31 | 205 |
 | CLI 规范化（create 位置参数、in、addto、front/back、show、canvas 无参） | 46 | 251 |
-| 错误文案契约、help 清理与 delete 命令 | 13 | **264** |
+| 错误文案契约、help 清理与 delete 命令 | 13 | 264 |
+| Phase 2 四扩展点、注册/禁用、事务回滚、CLI golden | 25 | **289** |
 
 ### 4.2 测试规模与分层
 
-- 当前 **32 个测试套件、264 个测试用例 100% 绿色 PASS**（`npm test`）。
+- 当前 **40 个测试套件、289 个测试用例 100% 绿色 PASS**（`npm test`），其中 Phase 1 的 32 套件 / 264 例原样保留。
 - 分层覆盖：
   - **领域单测**：`tests/core/`、`tests/shapes/` 验证组合、父子指针、几何缩放、事件广播；
   - **命令单测**：每个命令的"执行 + 撤销 + 重做"三态，以及 `CommandManager` 的栈深度、文档类命令清栈；
   - **访客/解析单测**：`tree` 文本、`save` 的 SVG 逐行 golden 断言、缺 id 自动补全与警告、非法 XML 报错；
-  - **CLI 集成**：`CliHarness` 用 `FakeLineReader` / `FakeOutputWriter` / `FakeTextFileStore` / `FakeTextFileWriter` 驱动真实 `CliApp.executeLine()`，端到端验证完整命令序列。
+  - **扩展点单测**：`tests/extension/` 覆盖 `ShapeRegistry`/`CommandRegistry`/`TreeDecoratorRegistry`/`AttributeHandlerRegistry` 的注册、别名、优先级、重复注册与缺省行为；
+  - **事务契约**：`tests/command/SetAttributeHandler.test.ts` 与 `AttributeTransaction.test.ts` 覆盖一次 set 单事件、部分失败回滚、失败不入栈、undo/redo；
+  - **CLI 集成**：`CliHarness` 用 `FakeLineReader` / `FakeOutputWriter` / `FakeTextFileStore` / `FakeTextFileWriter` 驱动真实 `CliApp.executeLine()`，端到端验证完整命令序列；`tests/cli/CliGolden.test.ts` 用固定 transcript 锁定逐字节输出。
 - 覆盖率口径：全部 20 个规范命令均有测试覆盖，主要编辑命令（`create`/`move`/`scale`/`set`/`group`/`ungroup`/`addto`/`front`/`back`/`save`/`read`）在 `CliHarness` 上有端到端用例；`ErrorMessageContract` 逐条断言 11 类错误的精确文案。
 
 ### 4.3 静态类型保障
 
 - `npx tsc --noEmit` 结果为 **0 errors**；`tsconfig.json` 开启 `strict`、`noUncheckedIndexedAccess`、`exactOptionalPropertyTypes`、`isolatedModules`。
-- 命令与领域之间全部通过接口类型协作（`ContainerFactory`、`OutputWriter`、`TextFileStore`、`TextFileWriter`），测试替身不需要 `any`。
+- 命令与领域之间全部通过接口类型协作（`ContainerFactory`、`OutputWriter`、`TextFileStore`、`TextFileWriter`、`EchoSilencer`）；扩展点通过 `ShapeRegistry`、`CommandRegistry`、`TreeDecoratorRegistry`、`AttributeHandlerRegistry` 的接口协作，测试替身不需要 `any`。
 
 ### 4.4 自动化集成与契约测试
 
@@ -350,8 +485,15 @@ assertSupported()      // 基类提供：白名单校验，拒绝不支持的键
 
 - `save` 产物是合法 SVG（浏览器可直接打开）；
 - `read` 读回后 `tree` 结构与保存前一致；
-- 非法输入只打印 `error:` 行，会话继续且文档状态不变。
+- 非法输入只打印 `error:` 行，会话继续且文档状态不变；
+- Phase 2 迁移完成后，用同一 transcript 对 `final` 与当前工作区做逐字节比较，结果一致（`tests/cli/CliGolden.test.ts` 固化该结果）。
 
 ### 4.6 结论
 
-功能完整性由"规范命令表 × 用例覆盖"交叉保证：20 个规范命令全部有测试覆盖（命令级单测或 `CliHarness` 集成用例），11 类错误文案全部有契约断言；代码质量由 TDD 用例、严格 TypeScript 编译与依赖方向自查共同保证。当前基线为**32 套件 / 264 例全绿、0 类型错误**。
+功能完整性由"规范命令表 × 用例覆盖"交叉保证：20 个规范命令全部有测试覆盖（命令级单测或 `CliHarness` 集成用例），11 类错误文案全部有契约断言；代码质量由 TDD 用例、严格 TypeScript 编译、依赖方向自查与可复现度量共同保证。当前基线为**40 套件 / 289 例全绿、0 类型错误**，Phase 1 的 32 套件 / 264 例在其中原样保留。
+
+### 4.7 可复现度量
+
+- `npm run metrics` 使用 `scripts/metrics.ts` 读取 `final` 标签与当前工作区，按 kernel / assembly / plugin / tests / scripts / docs / other 分类统计文件数、行数、函数数与圈复杂度。
+- 排除 `vscode-svg-ext/`、`node_modules/`、`docs/images/`、`docs/metrics/`、`.baseline/`、`package-lock.json`，只统计 `.ts/.js/.json/.md`。
+- 产物：[`docs/metrics/phase2-m2.md`](../docs/metrics/phase2-m2.md) 与 [`phase2-m2.json`](../docs/metrics/phase2-m2.json)；报告同时列出新增/删除/修改文件与复杂度最高的函数，便于判断重构是否把复杂度从内核转移到了插件。

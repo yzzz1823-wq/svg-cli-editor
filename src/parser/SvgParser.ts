@@ -53,6 +53,7 @@ export class SvgParser {
       throw new SvgParseError("根节点必须是容器");
     }
     this.buildChildren(root, xml, nextName);
+    this.factory.finalizeRead?.(root);
 
     return { root, width, height, warnings };
   }
@@ -68,6 +69,7 @@ export class SvgParser {
         this.buildChildren(shape, child, nextName);
       }
       parent.append(shape);
+      this.factory.finalizeRead?.(shape);
     }
   }
 

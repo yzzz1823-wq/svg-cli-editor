@@ -21,4 +21,10 @@ export interface SvgElementFactory {
     style: ShapeStyle,
     textContent?: string,
   ): Shape;
+
+  /**
+   * 子树构建完成后的可选校验（如组合插件检查必需子部件）。
+   * 未实现时视为无校验。
+   */
+  finalizeRead?(shape: Shape): void;
 }

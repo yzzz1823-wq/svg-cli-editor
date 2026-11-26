@@ -1,5 +1,6 @@
 import type { Canvas } from "../core/Canvas";
 import type { Shape } from "../core/Shape";
+import type { TreeDecoratorRegistry } from "../extension/TreeDecoratorRegistry";
 import type { ShapeVisitor } from "./ShapeVisitor";
 import type { Circle } from "../shapes/Circle";
 import type { Ellipse } from "../shapes/Ellipse";
@@ -20,6 +21,8 @@ const EMPTY = "   ";
  * 因此不需要 instanceof，也不需要把缩进状态塞进字段。
  */
 export class TreeRenderVisitor implements ShapeVisitor<readonly string[]> {
+  constructor(private readonly decorators: TreeDecoratorRegistry | null = null) {}
+
   render(canvas: Canvas): string {
     const header = `svg ${canvas.getWidth()}x${canvas.getHeight()}`;
     const children = canvas.getRoot().getChildren();
@@ -30,7 +33,7 @@ export class TreeRenderVisitor implements ShapeVisitor<readonly string[]> {
   }
 
   visitGroup(group: Group): readonly string[] {
-    const label = `${group.getName()} [${group.getTag()}]`;
+    const label = this.decorate(group, `${group.getName()} [${group.getTag()}]`);
     const children = group.getChildren();
     if (children.length === 0) {
       return [label];
@@ -39,23 +42,36 @@ export class TreeRenderVisitor implements ShapeVisitor<readonly string[]> {
   }
 
   visitRect(rect: Rect): readonly string[] {
-    return [`${rect.getName()} [${rect.getTag()}]`];
+    return [this.decorate(rect, `${rect.getName()} [${rect.getTag()}]`)];
   }
 
   visitCircle(circle: Circle): readonly string[] {
-    return [`${circle.getName()} [${circle.getTag()}]`];
+    return [this.decorate(circle, `${circle.getName()} [${circle.getTag()}]`)];
   }
 
   visitEllipse(ellipse: Ellipse): readonly string[] {
-    return [`${ellipse.getName()} [${ellipse.getTag()}]`];
+    return [this.decorate(ellipse, `${ellipse.getName()} [${ellipse.getTag()}]`)];
   }
 
   visitLine(line: Line): readonly string[] {
-    return [`${line.getName()} [${line.getTag()}]`];
+    return [this.decorate(line, `${line.getName()} [${line.getTag()}]`)];
   }
 
   visitText(text: Text): readonly string[] {
-    return [`${text.getName()} [${text.getTag()}] "${text.getContent()}"`];
+    return [
+      this.decorate(
+        text,
+        `${text.getName()} [${text.getTag()}] "${text.getContent()}"`,
+      ),
+    ];
+  }
+
+  private decorate(shape: Shape, label: string): string {
+    if (this.decorators === null) {
+      return label;
+    }
+    const suffix = this.decorators.decorate(shape);
+    return suffix === "" ? label : `${label} ${suffix}`;
   }
 
   private renderLevel(children: readonly Shape[]): string[] {

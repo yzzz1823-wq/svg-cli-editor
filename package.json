@@ -5,7 +5,8 @@
   "main": "src/index.ts",
   "scripts": {
     "cli": "ts-node src/index.ts",
-    "test": "jest --runInBand"
+    "test": "jest --runInBand",
+    "metrics": "ts-node scripts/metrics.ts"
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",

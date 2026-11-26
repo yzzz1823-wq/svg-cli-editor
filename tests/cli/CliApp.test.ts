@@ -37,7 +37,8 @@ const createHarness = (
   // 在挂观察者之前初始化，模拟用户先输入 init 的初始状态。
   canvas.init(800, 600);
 
-  canvas.attach(new ConsoleEchoObserver(output));
+  const echo = new ConsoleEchoObserver(output);
+  canvas.attach(echo);
 
   const commandFactory = new CommandFactory({
     canvas,
@@ -46,6 +47,8 @@ const createHarness = (
     fileWriter: writer,
     reader,
     output,
+    manager,
+    echo,
   });
 
   const app = new CliApp({
@@ -54,6 +57,7 @@ const createHarness = (
     parser: new CliParser(),
     commandFactory,
     output,
+    echo,
     lineReader: new FakeLineReader(input),
   });
 

@@ -42,7 +42,8 @@ export const createCliHarness = (options: CliHarnessOptions = {}): CliHarness =>
   const writer = new FakeTextFileWriter();
   const shapeFactory = new DefaultSvgElementFactory();
 
-  canvas.attach(new ConsoleEchoObserver(output));
+  const echo = new ConsoleEchoObserver(output);
+  canvas.attach(echo);
 
   const factory = new CommandFactory({
     canvas,
@@ -51,6 +52,8 @@ export const createCliHarness = (options: CliHarnessOptions = {}): CliHarness =>
     fileWriter: writer,
     reader: new SvgReader(new SvgParser(shapeFactory), new FakeTextFileStore()),
     output,
+    manager,
+    echo,
   });
 
   const app = new CliApp({
@@ -59,7 +62,7 @@ export const createCliHarness = (options: CliHarnessOptions = {}): CliHarness =>
     parser: new CliParser(),
     commandFactory: factory,
     output,
-    echo: new ConsoleEchoObserver(output),
+    echo,
   });
 
   const parse = (line: string): ParsedInvocation => {
