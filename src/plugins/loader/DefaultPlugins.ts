@@ -10,7 +10,7 @@ import {
 import { installPlugin } from "./PluginInstaller";
 
 /** 默认启用的可选插件；内置命令/图形始终由代码装配激活。 */
-export const DEFAULT_OPTIONAL_PLUGINS: readonly string[] = ["./stats", "./dir"];
+export const DEFAULT_OPTIONAL_PLUGINS: readonly string[] = ["./stats", "./dir", "./box"];
 
 const PLUGINS_ROOT = path.resolve(__dirname, "..");
 const BUILTIN_ENTRY = path.join(PLUGINS_ROOT, "builtin", "index.ts");

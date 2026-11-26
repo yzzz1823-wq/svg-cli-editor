@@ -377,7 +377,7 @@ function main(): void {
   const baseTotals = totalsOf(baseStats);
   const currentTotals = totalsOf(currentStats);
   const report: string[] = [
-    "# Phase 2 里程碑 3 度量报告",
+    "# Phase 2 里程碑 4 度量报告",
     "",
     `- 基准标签：\`${BASE_TAG}\``,
     `- 当前版本：\`${HEAD}\` + 工作区改动`,
@@ -452,17 +452,18 @@ function main(): void {
     "",
     "## 结论",
     "",
-    "- 六种内建图形与 Phase 1 命令仍由内置插件装配；M3 新增 `src/plugins/loader/`（配置加载、模块解析、manifest 校验与失败回滚）以及 `stats`/`dir` 两个独立可选插件。",
-    "- `src/index.ts` 以代码装配（`--config` 可切换为配置装配）组合内置插件与默认可选插件；`cli/`、`core/`、`command/` 不 import 任何可选插件。",
-    "- `tests/` 新增 loader 四条失败路径、回滚、stats 统计口径、dir 假/真适配器、配置启停与代码/配置字节一致测试。",
+    "- 六种内建图形与 Phase 1 命令仍由内置插件装配；M4 新增 `src/plugins/box/`（Box、shape provider、tree decorator、attribute handler 与独立 manifest），只通过三个扩展点接入，未修改内核与 `TreeRenderVisitor`。",
+    "- box 以 `data-kind=\"box\"` 作为读回标记，provider 优先级高于内建 `g`，`finalizeRead` 原子校验必要子部件；禁用插件时由内建 `Group` 降级读回并保留标记。",
+    "- 属性联动在 `AttributeTransaction` 内更新背景矩形与居中文本，一次 `set` 一个事件、一个 undo 单元；非法尺寸中途回滚，不产生事件也不入栈。",
+    "- `tests/` 新增 5 个 box 套件，覆盖创建/树标记/属性联动/事务回滚/保存读回/禁用降级，并扩展代码与配置装配一致性。",
     "- 本报告由 `npm run metrics`（`scripts/metrics.ts`）自动生成。",
     "",
   ];
 
   fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  fs.writeFileSync(path.join(OUTPUT_DIR, "phase2-m3.md"), report.join("\n"), "utf8");
+  fs.writeFileSync(path.join(OUTPUT_DIR, "phase2-m4.md"), report.join("\n"), "utf8");
   fs.writeFileSync(
-    path.join(OUTPUT_DIR, "phase2-m3.json"),
+    path.join(OUTPUT_DIR, "phase2-m4.json"),
     JSON.stringify(
       {
         baseTag: BASE_TAG,

@@ -27,6 +27,8 @@ export interface CliHarness {
   readonly manager: CommandManager;
   readonly factory: CommandFactory;
   readonly output: FakeOutputWriter;
+  readonly writer: FakeTextFileWriter;
+  readonly store: FakeTextFileStore;
   readonly context: PluginContext;
   executeLine(line: string): boolean;
   parse(line: string): ParsedInvocation;
@@ -40,6 +42,8 @@ export interface CliHarnessOptions {
   readonly optionalPlugins?: boolean;
   /** 自定义插件上下文；提供后不再自动装配内置插件。 */
   readonly pluginContext?: PluginContext;
+  /** 预置到内存文件系统的内容，供 read 用例使用。 */
+  readonly files?: Record<string, string>;
 }
 
 export const createCliHarness = (options: CliHarnessOptions = {}): CliHarness => {
@@ -51,6 +55,7 @@ export const createCliHarness = (options: CliHarnessOptions = {}): CliHarness =>
   const manager = new CommandManager();
   const output = new FakeOutputWriter();
   const writer = new FakeTextFileWriter();
+  const store = new FakeTextFileStore(options.files);
   const context = options.pluginContext ?? createPluginContext();
   if (options.pluginContext === undefined) {
     activateBuiltinPlugin(context, output);
@@ -68,7 +73,7 @@ export const createCliHarness = (options: CliHarnessOptions = {}): CliHarness =>
     shapeFactory,
     exportVisitor: new SvgExportVisitor(),
     fileWriter: writer,
-    reader: new SvgReader(new SvgParser(shapeFactory), new FakeTextFileStore()),
+    reader: new SvgReader(new SvgParser(shapeFactory), store),
     output,
     manager,
     echo,
@@ -102,6 +107,8 @@ export const createCliHarness = (options: CliHarnessOptions = {}): CliHarness =>
     manager,
     factory,
     output,
+    writer,
+    store,
     context,
     executeLine: (line: string) => app.executeLine(line),
     parse,

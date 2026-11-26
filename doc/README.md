@@ -6,21 +6,118 @@
 
 > 用 TypeScript + Node.js 实现的命令行 SVG 编辑器：REPL 逐行读取命令，在内存中维护一棵 SVG 元素树，
 > 命令通过 Command 模式支持 undo/redo，`save` / `read` 与 `.svg` 文件互转。
-> 当前规模：**47 个测试套件、339 个测试用例 100% 通过**，`npx tsc --noEmit` 零报错。
-> Phase 2 里程碑 2 完成四个扩展点与内建能力迁移；里程碑 3 完成配置化插件装配，并接入只读的 `stats` 与 `dir` 插件。Phase 1 的 32 套件 / 264 用例保持全绿，M2 的 40 套件 / 289 用例也原样保留。
+> 当前规模：**52 个测试套件、365 个测试用例 100% 通过**，`npx tsc --noEmit` 零报错。
+> Phase 2 里程碑 2 完成四个扩展点与内建能力迁移；里程碑 3 完成配置化插件装配与 `stats`/`dir`；
+> 里程碑 4 接入 `box` 复合图形插件，覆盖创建、树标记、属性联动、事务回滚与读回降级。
+> Phase 1 的 32 套件 / 264 用例、M2 的 40 套件 / 289 用例、M3 的 47 套件 / 339 用例保持全绿。
 >
 > ```bash
 > npm run cli        # 启动 REPL（ts-node src/index.ts）
 > npm test           # Jest 全量单测（jest --runInBand）
 > npx tsc --noEmit   # 静态类型检查
-> npm run metrics    # 与 final 标签对比并生成 docs/metrics/phase2-m3.md
+> npm run metrics    # 与 final 标签对比并生成 docs/metrics/phase2-m4.md
 > ```
 
 ---
 
-## Phase 2 里程碑 3：配置化插件装配与 stats/dir（当前增量）
+## Phase 2 里程碑 4：box 复合图形插件（当前增量）
 
-> 本节记录 `final` 之后新增的装配层、插件清单校验与两个只读命令插件；M2 的扩展点说明保留在下一节。
+> 本节记录 `final` 之后新增的 `box` 复合图形插件；它只通过 `ShapeProvider`、`TreeDecorator` 与
+> `AttributeHandler` 三个扩展点接入，**没有修改** `TreeRenderVisitor`、`ShapeVisitor`、命令内核或内建插件。
+> M3 的装配层与 `stats`/`dir` 说明保留在下一节。
+
+### P4.1 创建、结构与导出
+
+```text
+create box <id> <x> <y> <width> <height> "<标题>" [in <容器>]
+```
+
+`Box` 继承 `Group`，包含背景 `<rect id="<id>-rect">` 与居中 `<text id="<id>-label">`；
+容器带 `data-kind="box"` 标记，因此 `save` 仍是合法 SVG：
+
+```text
+svg> create box n1 120 100 160 60 "开始"
+svg> tree
+svg 800x600
+└─ n1 [g] [box]
+   ├─ n1-rect [rect]
+   └─ n1-label [text] "开始"
+```
+
+```svg
+<g id="n1" data-kind="box">
+  <rect id="n1-rect" x="120" y="100" width="160" height="60" fill="#4a90d9" stroke="#000000" stroke-width="1"/>
+  <text id="n1-label" x="200" y="130" fill="#ffffff" text-anchor="middle" dominant-baseline="middle">开始</text>
+</g>
+```
+
+`[box]` 是 `BoxTreeDecorator` 追加的行尾后缀；`[g]` 仍是既有渲染器的 `getTag()` 主体。
+`show` 与控制台回显仍显示 `(g)`，这是复用 `Group` 访问器的有意取舍，避免为单个插件修改 Visitor。
+`create ... in <容器>` 可把 box 放进普通 `g` 或另一个 box，嵌套 box 的每一层都会获得 `[box]`。
+
+### P4.2 属性联动与事务
+
+| 属性 | 作用 | 联动 |
+| --- | --- | --- |
+| `x` / `y` | 背景矩形位置 | 文本重算到几何中心 |
+| `width` / `height` | 背景尺寸（必须 > 0） | 文本重算到几何中心 |
+| `label` / `text` | 文本内容 | 仅 `<text>` |
+| `fill` / `stroke` / `stroke-width` | 背景样式 | 仅 `<rect>` |
+
+`BoxAttributeHandler` 优先级 10、组合规则 `exclusive`，所有子部件写入都通过
+`AttributeTransaction`。合法 `set` 在 `commit()` 时只对 box 自身发一次 `set` 事件，只入一个
+undo 单元；宽高先写入 rect 再校验 `> 0`，非法值触发 `rollback()` 静默恢复，不产生事件、
+不入 undo/redo 栈。必要子部件在 box 仍挂在文档中时不能被单独 `delete`/`addto`。
+
+### P4.3 读回、禁用降级与边界
+
+`BoxShapeProvider` 的优先级为 1，高于内建 `g` 的 0；`canRead` 要求
+`tag === "g" && data-kind === "box"`。`finalizeRead` 在子元素构建完后要求恰好一个
+`<id>-rect`（`Rect`）和一个 `<id>-label`（`Text`），允许额外子节点以支持嵌套 box；缺失、
+重复或类型错误抛出 `SvgParseError`，`ReadCommand` 在 `Canvas.load` 前失败，整次 `read` 被拒绝。
+
+在 `plugins.config.json` 中把 box 条目设为 `"enabled": false` 后：
+
+- 内核与内建图形/命令正常启动，`box` 创建命令报 `unknown shape type: box`；
+- 含 `data-kind="box"` 的 SVG 由内建 `GroupShapeProvider` 读成普通 `Group`，不报错；
+- `tree` 不再出现 `[box]`，再次 `save` 仍保留 `<g data-kind="box">` 与子元素。
+
+已知边界（本里程碑未改内核）：`ShapeProvider` 不持有 Canvas，无法在 `create` 前检查整棵新子树的
+全局 id 冲突；非顶层 box 的 `ungroup` 仍按普通容器展开；`move` 仍可单独平移必要子部件；旧式
+`set <id> k=v` 绕过 `AttributeHandler`。详见 ADR-0006。
+
+### P4.4 装配、测试与度量
+
+插件包 `src/plugins/box/` 使用独立 manifest：`name="@svgframe/plugin-shape-box"`，
+`contributes.shapes=["box"]`、`decorators=["box-type-label"]`、`attributes=["box-attributes"]`、
+`commands=[]`。代码默认集合追加 `./box`，根配置同步为：
+
+```json
+{
+  "plugins": [
+    { "module": "./src/plugins/stats" },
+    { "module": "./src/plugins/dir" },
+    { "module": "./src/plugins/box" }
+  ]
+}
+```
+
+- `tests/plugins/box/BoxPlugin.test.ts`：三个扩展点注册、manifest 名称/contributes、默认实例。
+- `tests/plugins/box/BoxShapeProvider.test.ts`：几何/样式/锚点、嵌套创建、非法参数、未加载插件。
+- `tests/plugins/box/BoxTreeDecorator.test.ts`：仅 Box 返回 `[box]`、精确树文本、嵌套标记。
+- `tests/plugins/box/BoxAttributeHandler.test.ts`：位置/尺寸/文本/样式联动、单事件单 undo、
+  undo/redo、负值/零值中途回滚、非数字写前拒绝、必要子部件删除保护。
+- `tests/plugins/box/BoxReadRoundTrip.test.ts`：保存→读回→再保存稳定、坏子部件整次 read 拒绝、
+  禁用配置降级为 `Group` 且保留 `data-kind`。
+- `tests/plugins/ConfiguredAssembly.test.ts`：代码装配与根配置装配在 box 会话上逐字节一致。
+- 设计记录：[`doc/adr/0006-box-composite-plugin.md`](adr/0006-box-composite-plugin.md)。
+- 度量产物：[`docs/metrics/phase2-m4.md`](../docs/metrics/phase2-m4.md) 与 `.json`。
+
+---
+
+## Phase 2 里程碑 3：配置化插件装配与 stats/dir（历史）
+
+> 本节记录 M3 新增的装配层、插件清单校验与两个只读命令插件；M2 的扩展点说明保留在下一节。
 > 装配是**增量**的：内置图形与命令始终由组合根先激活，`plugins.config.json` 只控制可选插件，
 > 因此禁用全部可选插件后内核仍可正常 `init` / `create` / `help`。
 
@@ -28,11 +125,11 @@
 
 | 方式 | 入口 | 可选插件来源 | 用途 |
 | --- | --- | --- | --- |
-| A 代码装配 | `ts-node src/index.ts` | `DEFAULT_OPTIONAL_PLUGINS`（`./stats`、`./dir`） | 默认启动，所有实验要求插件启用 |
+| A 代码装配 | `ts-node src/index.ts` | `DEFAULT_OPTIONAL_PLUGINS`（M3 为 `./stats`、`./dir`；M4 追加 `./box`） | 默认启动，所有实验要求插件启用 |
 | B 配置装配 | `ts-node src/index.ts --config plugins.config.json` | 配置文件 `plugins[]` | 演示启用/禁用与扩展包加载 |
 
-配置只接受显式 `--config <path>` 或 `--config=<path>`，不做自动发现。仓库根的
-[`plugins.config.json`](../plugins.config.json) 与代码默认值等价：
+配置只接受显式 `--config <path>` 或 `--config=<path>`，不做自动发现。M3 时的仓库根
+[`plugins.config.json`](../plugins.config.json) 如下；M4 已在末尾追加 box 条目，当前内容见 P4.4：
 
 ```json
 {
@@ -80,7 +177,7 @@ src/index.ts
 | 配置语法/结构非法 | `error: invalid plugin config`，随后回退到代码默认插件集合 |
 
 `src/plugins/loader/` 是装配层而不是内核：`src/cli/`、`src/core/`、`src/command/` 不 import
-`stats`、`dir` 或任何可选插件；`src/index.ts` 只 import 装配入口，新增插件只改配置/插件包，
+`stats`、`dir`、`box` 或任何可选插件；`src/index.ts` 只 import 装配入口，新增插件只改配置/插件包，
 不修改加载器。
 
 **M3 插件包清单**
@@ -152,8 +249,8 @@ error: unknown command: <name>
 - `tests/plugins/loader/`：四条加载失败路径、manifest 缺失/不匹配、四类注册回滚、重复注册保留旧插件。
 - `tests/plugins/ConfiguredAssembly.test.ts`：禁用 `dir` 后 help/分发收敛、无文档未知命令、代码/配置输出逐字节一致、
   非法配置回退、单模块缺失继续。
-- 度量脚本把 `src/plugins/loader/` 与 `plugins.config.json` 归为 assembly，产物为
-  [`docs/metrics/phase2-m3.md`](../docs/metrics/phase2-m3.md) 与 `.json`。
+- 度量脚本把 `src/plugins/loader/` 与 `plugins.config.json` 归为 assembly；M3 产物为
+  [`docs/metrics/phase2-m3.md`](../docs/metrics/phase2-m3.md) 与 `.json`，M4 产物见 P4.4。
 - 设计记录：[`doc/adr/0005-plugin-assembly-and-directory-adapter.md`](adr/0005-plugin-assembly-and-directory-adapter.md)
   说明增量装配、快照回滚、manifest 集合校验、未知命令优先级与 `dir` 端口/适配器取舍。
 
@@ -204,7 +301,7 @@ Context --> Cli
 
 > 本节记录 `final` 之后新增的扩展点骨架与无损迁移；Phase 1 的架构说明与过程记录保留在后续章节。
 > 本阶段**只**完成接口、注册表、默认内建能力迁移与契约测试；`stats`、`dir`、`box`、`modified-star`
-> 与 `plugins.config.json` 加载器当时留给后续里程碑，已在 M3 完成 `stats`/`dir` 与加载器，`box`/装饰器仍未做。
+> 与 `plugins.config.json` 加载器当时留给后续里程碑；M3 完成 `stats`/`dir` 与加载器，M4 完成 `box`、属性传播与 `[box]` 装饰器。
 
 ### P2.1 四个扩展点
 
@@ -295,14 +392,15 @@ set <id> <attr> <value>
 | [`doc/adr/0003-tree-decorator-ordering.md`](adr/0003-tree-decorator-ordering.md) | 行尾标签的状态封装、注册顺序与无标签逐字节兼容 |
 | [`doc/adr/0004-command-dispatch-and-help.md`](adr/0004-command-dispatch-and-help.md) | 命令分发、help 聚合、别名与 Phase 1 错误顺序兼容（M3 修订未知命令优先级） |
 | [`doc/adr/0005-plugin-assembly-and-directory-adapter.md`](adr/0005-plugin-assembly-and-directory-adapter.md) | M3 配置装配、manifest 校验、回滚、未知命令优先级与 `dir` Adapter |
+| [`doc/adr/0006-box-composite-plugin.md`](adr/0006-box-composite-plugin.md) | M4 box 继承 Group、`data-kind` 读回、`[box]` 标签、属性联动事务与禁用降级 |
 
 度量脚本 `scripts/metrics.ts` 以 `final` 标签为基准，对比当前工作区的文件清单、行数与 TypeScript AST
 圈复杂度（排除 `vscode-svg-ext/`、`node_modules/`、`docs/images/`、`docs/metrics/` 等）；M2 产物为
 [`docs/metrics/phase2-m2.md`](../docs/metrics/phase2-m2.md) 与 `.json`，M3 产物见 P3.5。
 
 **M2 时明确留到后续的工作**：`stats`/`dir` 命令插件、`box` 复合图形与 `set label`/`fill` 传播、`modified-star`
-与 `(box)` 树标签、`plugins.config.json` 加载器与插件清单校验。其中 `stats`、`dir` 与加载器已在 M3 完成；
-`box`、属性传播与装饰器仍待后续里程碑。
+与树标签、`plugins.config.json` 加载器与插件清单校验。其中 `stats`、`dir` 与加载器已在 M3 完成；
+`box`、属性传播与 `[box]` 装饰器已在 M4 完成；仅 `modified-star` 仍未实现。
 
 ---
 
@@ -324,13 +422,14 @@ set <id> <attr> <value>
 | `src/plugins/loader/` | **M3 装配层**：模块解析、manifest 校验、安装/回滚、配置解析与默认插件集合 | `loadPluginModule`、`loadPluginManifest`、`installPlugin`、`readPluginConfig`、`activateConfiguredPlugins`、`activateBuiltinPlugin`、`activateDefaultOptionalPlugins` |
 | `src/plugins/stats/` | **M3 只读统计插件**，独立 `package.json` 声明 `contributes.commands` | `StatsPlugin`、`StatsCommandHandler`、`StatsCommand`、`collectDocumentStats` |
 | `src/plugins/dir/` | **M3 目录列举插件**，Adapter 端口与实现分离 | `DirPlugin`、`DirCommandHandler`、`DirCommand`、`DirectoryReader`、`NodeDirectoryReader` |
-| `plugins.config.json` | **M3 配置装配入口**；只列可选插件，内置能力始终由组合根装配 | `plugins[].module/enabled/options` |
+| `src/plugins/box/` | **M4 box 复合图形插件**，同时贡献 shape/decorator/attribute 三类扩展 | `Box`、`BoxShapeProvider`、`BoxTreeDecorator`、`BoxAttributeHandler`、`BoxPlugin` |
+| `plugins.config.json` | **M3 起的配置装配入口**；只列可选插件，内置能力始终由组合根装配 | `plugins[].module/enabled/options` |
 | `src/cli/` | 交互层：行解析、REPL 驱动、终端回显观察者、命令兼容适配器 | `CliParser`、`CliApp`、`CommandFactory`、`ParsedInvocation`（`CommandInvocation` 别名）、`ConsoleEchoObserver`、`LineReader` |
 | `src/parser/` | 手写 XML 解析与 SVG → 领域对象的映射 | `XmlTokenizer`、`XmlElement`、`SvgParser`、`SvgReader`、`ParsedDocument`、`SvgElementFactory`、`DefaultSvgElementFactory`（`ShapeRegistry` 兼容适配器） |
 | `src/io/` | 外部 IO 端口（只定义接口，实现由入口注入） | `TextFileStore`、`TextFileWriter`、`OutputWriter`、`EchoSilencer` |
 | `src/index.ts` | **组合根**：创建四个注册表、激活内建插件、组装依赖并启动 REPL | `main()` |
 
-`tests/` 按被测模块分目录：`tests/core/`（含 Shape 基类与 Canvas/Container 组合语义）、`tests/visitor/`、`tests/parser/`、`tests/command/`、`tests/cli/`、`tests/extension/`（四个注册表与 provider 契约）、`tests/plugins/`（默认装配/禁用行为），另有 `tests/helpers/` 存放测试替身（`StubShape`、`StubContainerFactory`、`FakeOutputWriter`、`CliHarness` 等）；`shapes/` 与 `io/`、`errors/` 的细节通过上述用例间接覆盖。
+`tests/` 按被测模块分目录：`tests/core/`（含 Shape 基类与 Canvas/Container 组合语义）、`tests/visitor/`、`tests/parser/`、`tests/command/`、`tests/cli/`、`tests/extension/`（四个注册表与 provider 契约）、`tests/plugins/`（默认装配/禁用行为，含 `box/` 五个套件），另有 `tests/helpers/` 存放测试替身（`StubShape`、`StubContainerFactory`、`FakeOutputWriter`、`CliHarness` 等）；`shapes/` 与 `io/`、`errors/` 的细节通过上述用例间接覆盖。
 
 ### 1.2 组件图（PlantUML）
 
@@ -498,6 +597,7 @@ Phase 1 允许的两处"命令名/类型名 → 实现"分派，在 Phase 2 里�
 | `command/` | `core`、`shapes`、`visitor`、`parser`、`io` 端口、`errors` | **`cli` 的任何具体类**（`CliApp`、`CliParser`、`CommandFactory`、`ConsoleEchoObserver`）；回显静默经 `io/EchoSilencer` 端口 |
 | `extension/` | `core`、`command`、`visitor`/`parser`/`io` 的**接口类型**、`errors` | `cli`、`plugins`、`index.ts`、任何具体插件；不反向依赖装配 |
 | `plugins/builtin/` | `extension` 接口、`core`/`shapes`/`command`/`visitor`/`parser`/`io` 公开抽象、`errors` | `cli`、`index.ts`、其他插件内部实现 |
+| `plugins/box/` | `extension` 接口、`core`/`shapes`/`errors` 公开抽象 | `cli`、`plugins/builtin`、`plugins/loader`、`index.ts` |
 | `cli/` | `extension` 与以下各层 | 不得被任何下层反向依赖；`CommandFactory` 是兼容装配适配器，允许依赖 `plugins/builtin` |
 | `index.ts` | 所有层（组合根） | 除它之外不允许别处 `new` 具体实现 |
 
@@ -520,7 +620,7 @@ Phase 1 允许的两处"命令名/类型名 → 实现"分派，在 Phase 2 里�
 
 | # | 变化点 | 可能的影响面 | 预留的设计 / 结论 |
 | --- | --- | --- | --- |
-| 1 | **新增图形类型**（如 `box` 复合图形、ShapeProvider 插件） | 图形创建/读回、序列化标记 | `ShapeProvider` 注册表已落地；`box` 可注册更高优先级 provider，用 `finalizeRead` 校验必备子部件，并复用现有 `Group` 容器语义。**代价已接受**：若 box 需要独立 `show` 整类操作，仍需给 `ShapeVisitor` 加 `visitBox` |
+| 1 | **新增图形类型**（如 `box` 复合图形、ShapeProvider 插件） | 图形创建/读回、序列化标记 | **已由 M4 验证**：`src/plugins/box/` 注册优先级 1 的 provider，用 `finalizeRead` 校验必备子部件，并复用 `Group` 容器语义；装饰器与属性处理器分别接入另外两个扩展点。**代价已接受**：`show`/回显仍按 `g` 展示；若需独立 `visitBox`，仍要修改 `ShapeVisitor` |
 | 2 | **新的导出格式**（PNG / PDF / JSON） | 序列化逻辑 | 新增 `ShapeVisitor` 实现即可，图形类与命令零改动 |
 | 3 | **属性扩展**（渐变、字体、`transform`） | `AttributePatch`、白名单、`AttributeHandler` | `SvgAttributes` 保留"原样属性桶"用于序列化；领域化属性由 `AttributeHandler` 注册表处理，未命中才走 `AttributePatchParser` 的 Phase 1 白名单；几何键校验集中在 `Shape.assertSupported()` |
 | 4 | **显示格式调整**（tree / show 文案） | 显示逻辑 | `TreeRenderVisitor` / `ShapeDetailVisitor` 独立，不影响领域与命令 |
@@ -620,7 +720,7 @@ Phase 1 允许的两处"命令名/类型名 → 实现"分派，在 Phase 2 里�
 - `src/plugins/loader/` 只依赖 `extension` 接口与自身模块，**不** import `stats`/`dir`；`src/cli/`、`src/core/`、`src/command/` 也不 import 这三个插件目录；
 - `core/`、`shapes/`、`visitor/`、`parser/`、`io/` 中**没有任何**指向 `cli/` 或 `command/` 的 import。
 
-**结论：内核无运行时反向依赖。**仅存 1.4 表中登记的装配/类型例外（`ShapeVisitor` 接口、`DefaultContainerFactory`、两个兼容适配器），均不把插件具体实现泄漏进内核；M3 的 `stats`/`dir` 只由 `src/index.ts` 通过配置/默认集合间接加载。
+**结论：内核无运行时反向依赖。**仅存 1.4 表中登记的装配/类型例外（`ShapeVisitor` 接口、`DefaultContainerFactory`、两个兼容适配器），均不把插件具体实现泄漏进内核；M3 的 `stats`/`dir` 与 M4 的 `box` 只由 `src/index.ts` 通过配置/默认集合间接加载。
 
 ### 3.3 修订记录
 
@@ -631,7 +731,8 @@ Phase 1 允许的两处"命令名/类型名 → 实现"分派，在 Phase 2 里�
 | v1.2 | 错误文案按规范 4.2 全盘审计与统一（`error:` 前缀、文档门禁、IO 错误包装） |
 | v1.3 | 按课程规范 1.2/2.1 重写本文档为四大章节；补充 PlantUML 组件图、Template Method 与两处名字分派的说明；**将 `OutputWriter` 接口从 `src/cli/` 迁至 `src/io/`**，消除命令层对 CLI 包的唯一反向依赖 |
 | v2.0 | Phase 2 里程碑 2：新增四个扩展点与注册表、六图形/命令迁移、`AttributeTransaction`、`TreeDecorator`、兼容适配器、`EchoSilencer` 端口、40 套件/289 用例与 `docs/metrics` |
-| v2.1（本版） | Phase 2 里程碑 3：新增 `src/plugins/loader/` 配置装配、manifest 校验与失败回滚，接入 `stats`/`dir` 可选插件，未知命令先于文档门禁，47 套件/339 用例与 `phase2-m3` 度量 |
+| v2.1 | Phase 2 里程碑 3：新增 `src/plugins/loader/` 配置装配、manifest 校验与失败回滚，接入 `stats`/`dir` 可选插件，未知命令先于文档门禁，47 套件/339 用例与 `phase2-m3` 度量 |
+| v2.2（本版） | Phase 2 里程碑 4：新增 `src/plugins/box/` 复合图形插件，接入 ShapeProvider/TreeDecorator/AttributeHandler 三个扩展点，覆盖创建、`[box]` 树标记、属性联动与事务回滚、保存读回与禁用降级，52 套件/365 用例与 `phase2-m4` 度量 |
 
 ---
 
@@ -651,11 +752,12 @@ Phase 1 允许的两处"命令名/类型名 → 实现"分派，在 Phase 2 里�
 | CLI 规范化（create 位置参数、in、addto、front/back、show、canvas 无参） | 46 | 251 |
 | 错误文案契约、help 清理与 delete 命令 | 13 | 264 |
 | Phase 2 四扩展点、注册/禁用、事务回滚、CLI golden | 25 | 289 |
-| Phase 2 M3 配置装配、stats/dir、加载失败/回滚/双装配一致性 | 50 | **339** |
+| Phase 2 M3 配置装配、stats/dir、加载失败/回滚/双装配一致性 | 50 | 339 |
+| Phase 2 M4 box 创建/树标记/属性联动/事务回滚/保存读回/禁用降级 | 26 | **365** |
 
 ### 4.2 测试规模与分层
 
-- 当前 **47 个测试套件、339 个测试用例 100% 绿色 PASS**（`npm test`），其中 Phase 1 的 32 套件 / 264 例与 M2 的 40 套件 / 289 例原样保留。
+- 当前 **52 个测试套件、365 个测试用例 100% 绿色 PASS**（`npm test`），其中 Phase 1 的 32 套件 / 264 例、M2 的 40 套件 / 289 例与 M3 的 47 套件 / 339 例原样保留。
 - 分层覆盖：
   - **领域单测**：`tests/core/`、`tests/shapes/` 验证组合、父子指针、几何缩放、事件广播；
   - **命令单测**：每个命令的"执行 + 撤销 + 重做"三态，以及 `CommandManager` 的栈深度、文档类命令清栈；
@@ -687,10 +789,10 @@ Phase 1 允许的两处"命令名/类型名 → 实现"分派，在 Phase 2 里�
 
 ### 4.6 结论
 
-功能完整性由"规范命令表 × 用例覆盖"交叉保证：20 个规范命令全部有测试覆盖（命令级单测或 `CliHarness` 集成用例），11 类错误文案全部有契约断言；M3 另覆盖 `stats`/`dir` 的格式与边界、插件 manifest/加载失败/回滚、配置禁用后的 help 与分发收敛、代码/配置装配逐字节一致。代码质量由 TDD 用例、严格 TypeScript 编译、依赖方向自查与可复现度量共同保证。当前基线为**47 套件 / 339 例全绿、0 类型错误**，Phase 1 的 32 套件 / 264 例与 M2 的 40 套件 / 289 例在其中原样保留。
+功能完整性由"规范命令表 × 用例覆盖"交叉保证：20 个规范命令全部有测试覆盖（命令级单测或 `CliHarness` 集成用例），11 类错误文案全部有契约断言；M3 覆盖 `stats`/`dir` 的格式与边界、插件 manifest/加载失败/回滚、配置禁用后的 help 与分发收敛、代码/配置装配逐字节一致；M4 覆盖 box 创建与嵌套、`[box]` 树标记、属性联动、单事件单 undo、非法尺寸回滚、必要子部件保护、保存读回稳定与禁用插件降级。代码质量由 TDD 用例、严格 TypeScript 编译、依赖方向自查与可复现度量共同保证。当前基线为**52 套件 / 365 例全绿、0 类型错误**，Phase 1 的 32 套件 / 264 例、M2 的 40 套件 / 289 例与 M3 的 47 套件 / 339 例在其中原样保留。
 
 ### 4.7 可复现度量
 
 - `npm run metrics` 使用 `scripts/metrics.ts` 读取 `final` 标签与当前工作区，按 kernel / assembly / plugin / tests / scripts / docs / other 分类统计文件数、行数、函数数与圈复杂度。
 - 排除 `vscode-svg-ext/`、`node_modules/`、`docs/images/`、`docs/metrics/`、`.baseline/`、`package-lock.json`，只统计 `.ts/.js/.json/.md`。
-- 产物：[`docs/metrics/phase2-m3.md`](../docs/metrics/phase2-m3.md) 与 [`phase2-m3.json`](../docs/metrics/phase2-m3.json)；报告同时列出新增/删除/修改文件与复杂度最高的函数，便于判断重构是否把复杂度从内核转移到了插件。M2 的历史产物 [`phase2-m2.md`](../docs/metrics/phase2-m2.md) 保留不覆盖。
+- 产物：[`docs/metrics/phase2-m4.md`](../docs/metrics/phase2-m4.md) 与 [`phase2-m4.json`](../docs/metrics/phase2-m4.json)；报告同时列出新增/删除/修改文件与复杂度最高的函数，便于判断重构是否把复杂度从内核转移到了插件。M2 的历史产物 [`phase2-m2.md`](../docs/metrics/phase2-m2.md) 与 M3 的 [`phase2-m3.md`](../docs/metrics/phase2-m3.md) 保留不覆盖。

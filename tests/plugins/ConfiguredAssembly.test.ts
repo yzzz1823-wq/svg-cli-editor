@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { createPluginContext } from "../../src/extension/PluginContext";
+import { Box } from "../../src/plugins/box";
 import {
   activateBuiltinPlugin,
   activateDefaultOptionalPlugins,
@@ -72,14 +73,29 @@ describe("配置化插件装配", () => {
     expect(activatePluginsFromConfig(ROOT_CONFIG, configContext, configActivation)).toBe(true);
     expect(configActivation.linesWritten()).toEqual([]);
 
+    expect(codeContext.shapes.supportsCreate("box")).toBe(true);
+    expect(configContext.shapes.supportsCreate("box")).toBe(true);
+    expect(
+      configContext.decorators.getDecorators().map((decorator) => decorator.getName()),
+    ).toContain("box-type-label");
+
     const code = createCliHarness({ pluginContext: codeContext });
     const config = createCliHarness({ pluginContext: configContext });
-    for (const line of ["create rect r1 0 0 10 10", "stats", "dir", "help"]) {
+    for (const line of [
+      "create rect r1 0 0 10 10",
+      'create box n1 120 100 160 60 "开始"',
+      "tree",
+      "set n1 width 200",
+      "stats",
+      "dir",
+      "help",
+    ]) {
       code.executeLine(line);
       config.executeLine(line);
     }
 
     expect(config.output.linesWritten()).toEqual(code.output.linesWritten());
+    expect(config.canvas.findShape("n1")).toBeInstanceOf(Box);
   });
 
   it("配置语法无效时输出固定错误并回退到默认可选插件", () => {
